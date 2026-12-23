@@ -3,6 +3,7 @@ package keycloak
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/hashicorp/errwrap"
@@ -47,12 +48,15 @@ type AuthenticationExecutionInfo struct {
 	AuthenticationConfig string `json:"authenticationConfig"`
 	AuthenticationFlow   bool   `json:"authenticationFlow"`
 	Configurable         bool   `json:"configurable"`
+	DisplayName          string `json:"displayName"` // the alias of the flow if this execution is a subflow
 	FlowId               string `json:"flowId"`
 	Index                int    `json:"index"`
 	Level                int    `json:"level"`
 	ProviderId           string `json:"providerId"`
 	Requirement          string `json:"requirement"`
 	Priority             int    `json:"priority"`
+
+	DirectParentFlowAlias string `json:"-"` // only set by GetAuthenticationExecutionInfoFromProviderId
 }
 
 type AuthenticationExecutionList []*AuthenticationExecutionInfo
@@ -80,6 +84,7 @@ func (keycloakClient *KeycloakClient) ListAuthenticationExecutions(ctx context.C
 	return authenticationExecutions, err
 }
 
+// GetAuthenticationExecutionInfoFromProviderId returns the first execution with the given provider in the parent flow or one of its subflows.
 func (keycloakClient *KeycloakClient) GetAuthenticationExecutionInfoFromProviderId(ctx context.Context, realmId, parentFlowAlias, providerId string) (*AuthenticationExecutionInfo, error) {
 	var authenticationExecutions []*AuthenticationExecutionInfo
 	var authenticationExecution AuthenticationExecutionInfo
@@ -110,17 +115,30 @@ func (keycloakClient *KeycloakClient) GetAuthenticationExecutionInfoFromProvider
 		}
 	}
 
-	for _, aExecution := range authenticationExecutions {
+	for i, aExecution := range authenticationExecutions {
 		if aExecution != nil && aExecution.ProviderId == providerId {
 			authenticationExecution = *aExecution
 			authenticationExecution.RealmId = realmId
 			authenticationExecution.ParentFlowAlias = parentFlowAlias
+			authenticationExecution.DirectParentFlowAlias = directParentFlowAlias(parentFlowAlias, authenticationExecutions, i)
 
 			return &authenticationExecution, nil
 		}
 	}
 
 	return nil, fmt.Errorf("no authentication execution under parent flow alias %s with provider id %s found", parentFlowAlias, providerId)
+}
+
+// directParentFlowAlias returns the alias of the flow or subflow that directly contains the execution at the given index. Keycloak lists
+// the executions of a subflow right after the subflow, one level deeper.
+func directParentFlowAlias(flowAlias string, executions []*AuthenticationExecutionInfo, index int) string {
+	for _, previous := range slices.Backward(executions[:index]) {
+		if previous != nil && previous.Level == executions[index].Level-1 {
+			return previous.DisplayName
+		}
+	}
+
+	return flowAlias
 }
 
 func (keycloakClient *KeycloakClient) NewAuthenticationExecution(ctx context.Context, execution *AuthenticationExecution) error {
