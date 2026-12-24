@@ -1,0 +1,150 @@
+[
+  {
+    "kinds": [
+      "ignored",
+      "ignored-late",
+      "not-written",
+      "import-ignored"
+    ],
+    "fields": "keycloak_\\w+_identity_provider\\.alias|keycloak_organization\\.alias",
+    "actions": "clear|clear-late|create-empty",
+    "reason": "An alias can't be empty. Keycloak or the provider uses the default."
+  },
+  {
+    "kinds": [
+      "ignored",
+      "ignored-late"
+    ],
+    "fields": "keycloak_(authentication_bindings|realm)\\.\\w+_flow",
+    "actions": "clear|clear-late|create-empty",
+    "reason": "Keycloak doesn't allow an empty flow."
+  },
+  {
+    "kinds": [
+      "ignored",
+      "ignored-late",
+      "not-written"
+    ],
+    "fields": "keycloak_realm\\.\\w*(lifespan\\w*|timeout\\w*|max_lifespan\\w*)",
+    "actions": "clear|clear-late|create-empty",
+    "reason": "An empty duration has no meaning for a realm."
+  },
+  {
+    "kinds": [
+      "ignored",
+      "ignored-late",
+      "not-written",
+      "import-ignored"
+    ],
+    "fields": "keycloak_openid_client\\.client_secret",
+    "actions": "clear|clear-late|create-empty|import-empty",
+    "reason": "A secret can't be empty. Keycloak generates one."
+  },
+  {
+    "kinds": [
+      "not-written",
+      "ignored",
+      "ignored-late",
+      "other-changed",
+      "kept",
+      "not-read"
+    ],
+    "fields": "keycloak_user\\.initial_password.*",
+    "reason": "The documentation says that it is only used when the user is created."
+  },
+  {
+    "kinds": [
+      "not-written",
+      "ignored",
+      "ignored-late",
+      "other-changed"
+    ],
+    "fields": "keycloak_user\\.(attributes|federated_identity.*)|keycloak_(user|group)_roles\\.role_ids|keycloak_openid_client_role_policy\\.role(\\.id)?",
+    "origins": "other test",
+    "reason": "The value comes from another test, and refers to something that doesn't exist here."
+  },
+  {
+    "kinds": [
+      "server-error",
+      "rejected",
+      "ignored",
+      "ignored-late",
+      "not-written",
+      "import-ignored",
+      "every-plan"
+    ],
+    "fields": ".*[._](id|identity_provider_alias)",
+    "actions": "clear|clear-late|create-empty|create-late|import-empty",
+    "reason": "An ID can't be empty."
+  },
+  {
+    "kinds": [
+      "not-read"
+    ],
+    "fields": ".*\\.(client_secret|bind_credential|\\w+_wo_version|keystore_password|key_password|private_key|secret)",
+    "reason": "Keycloak doesn't return secrets."
+  },
+  {
+    "kinds": [
+      "not-read"
+    ],
+    "fields": ".*\\.(exhaustive|copy_from|keep_defaults|import)",
+    "reason": "A setting of the provider that Keycloak doesn't know."
+  },
+  {
+    "kinds": [
+      "ignored",
+      "ignored-late"
+    ],
+    "fields": "keycloak_realm\\.default_(default|optional)_client_scopes|keycloak_workflow\\.step\\.priority",
+    "reason": "Deprecated, without any effect."
+  },
+  {
+    "kinds": [
+      "not-written",
+      "ignored",
+      "ignored-late"
+    ],
+    "fields": "keycloak_openid_client_group_policy\\.groups\\.path",
+    "reason": "Keycloak returns the path of the group with the configured ID."
+  },
+  {
+    "kinds": [
+      "ignored",
+      "ignored-late",
+      "not-written"
+    ],
+    "fields": "keycloak_ldap_group_mapper\\.groups_path|keycloak_kubernetes_identity_provider\\.issuer|keycloak_realm\\.(oauth2_device_polling_interval|security_defenses\\.brute_force_detection\\.brute_force_strategy)",
+    "actions": "clear|clear-late|create-empty",
+    "reason": "An empty value has no meaning here. Keycloak uses its default."
+  },
+  {
+    "kinds": [
+      "rejected"
+    ],
+    "fields": "keycloak_group(_memberships|_roles)?\\.organization_id|keycloak_ldap_(custom_mapper\\.config|role_mapper\\.client_id|user_federation\\.edit_mode)|keycloak_realm_user_profile\\..*|keycloak_saml_identity_provider\\.principal_type|keycloak_realm_client_registration_policy\\.config|keycloak_ldap_user_attribute_mapper\\.always_read_value_from_ldap|keycloak_oidc_identity_provider\\.jwks_url",
+    "reason": "Another setting needs this field, and Keycloak says so in its message."
+  },
+  {
+    "kinds": [
+      "not-written"
+    ],
+    "fields": "keycloak_realm_user_profile\\.attribute\\.validator\\.name",
+    "reason": "Two validators with the same name become one."
+  },
+  {
+    "kinds": [
+      "not-written"
+    ],
+    "fields": "keycloak_(ldap_custom_mapper|realm_client_registration_policy)\\.config",
+    "origins": "other test|made up",
+    "reason": "Keycloak only stores the settings that belong to the type of the object."
+  },
+  {
+    "kinds": [
+      "other-changed"
+    ],
+    "fields": "keycloak_(ldap_custom_mapper|realm_client_registration_policy)\\.config",
+    "reason": "Keycloak only stores the settings that belong to the type of the object."
+  }
+]

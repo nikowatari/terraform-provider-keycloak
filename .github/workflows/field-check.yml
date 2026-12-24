@@ -1,0 +1,209 @@
+name: field-check
+
+# Changes every field of every resource on a real Keycloak, and reports the fields where something else happens than the
+# configuration and the plan say. See .github/field-check/README.md.
+
+on:
+  schedule:
+    - cron: "30 2 * * *" # daily at 02:30 UTC
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Repository of the provider to check
+        default: keycloak/terraform-provider-keycloak
+      ref:
+        description: Branch, tag or commit to check
+        default: main
+      keycloak-version:
+        description: Version of Keycloak
+        default: "26.8.4"
+
+concurrency:
+  group: field-check-${{ github.ref }}
+
+permissions:
+  contents: read
+  actions: read # to download the results of the last run
+
+env:
+  REPOSITORY: ${{ inputs.repository || 'keycloak/terraform-provider-keycloak' }}
+  REF: ${{ inputs.ref || 'main' }}
+  KEYCLOAK_VERSION: ${{ inputs.keycloak-version || '26.8.4' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.build.outputs.commit }}
+    steps:
+      - name: Check out the check
+        uses: actions/checkout@v7
+
+      - name: Check out the provider
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.REPOSITORY }}
+          ref: ${{ env.REF }}
+          path: provider-source
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: provider-source/go.mod
+          cache-dependency-path: provider-source/go.sum
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Build the tests and the Keycloak plugins that they need
+        id: build
+        working-directory: provider-source
+        run: |
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          for f in ../.github/field-check/*_test.go; do cp "$f" "provider/zz_field_check_$(basename "$f")"; done
+          CGO_ENABLED=0 go test -c -o provider.test ./provider &
+          make user-federation-example authz-policy-example
+          wait -n && test -x provider.test
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: build
+          retention-days: 3
+          path: |
+            provider-source/provider.test
+            provider-source/provider/testdata
+            provider-source/scripts
+            provider-source/custom-user-federation-example/build/libs
+            provider-source/custom-authz-policy-example/build
+
+  # The acceptance tests create objects of all resources. This runs them once, and writes down the configurations.
+  record:
+    name: record (${{ matrix.permissions }}, ${{ matrix.shard }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { permissions: v2, shard: 1, shards: 4 }
+          - { permissions: v2, shard: 2, shards: 4 }
+          - { permissions: v2, shard: 3, shards: 4 }
+          - { permissions: v2, shard: 4, shards: 4 }
+          - { permissions: v1, shard: 1, shards: 1, tests: "Permission|Authorization" }
+    steps:
+      - &checkout
+        name: Check out the check
+        uses: actions/checkout@v7
+      - &download-build
+        name: Download the tests
+        uses: actions/download-artifact@v8
+        with:
+          name: build
+          path: provider-source
+      - &terraform
+        name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_wrapper: false
+          terraform_version: 1.15.8
+      - &keycloak
+        name: Start Keycloak
+        run: .github/field-check/run.sh keycloak
+        env:
+          PERMISSIONS: ${{ matrix.permissions }}
+      - name: Record
+        run: .github/field-check/run.sh record
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
+          TEST_NAMES: ${{ matrix.tests }}
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: corpus-${{ matrix.permissions }}-${{ matrix.shard }}
+          retention-days: 3
+          path: work/corpus
+
+  check:
+    name: check (${{ matrix.permissions }}, ${{ matrix.shard }})
+    needs: record
+    if: ${{ !cancelled() && needs.record.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        permissions: [v2]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shards: [10]
+        include:
+          # resources that need the old fine-grained permissions
+          - { permissions: v1, shard: 1, shards: 1 }
+    steps:
+      - *checkout
+      - *download-build
+      - *terraform
+      - *keycloak
+      - name: Download the recorded configurations
+        uses: actions/download-artifact@v8
+        with:
+          pattern: corpus-*
+          path: corpus
+      - name: Check
+        run: .github/field-check/run.sh check
+        env:
+          PERMISSIONS: ${{ matrix.permissions }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
+      - name: Upload
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: steps-${{ matrix.permissions }}-${{ matrix.shard }}
+          retention-days: 30
+          path: |
+            work/steps.jsonl
+            work/fields.jsonl
+            work/*.log
+
+  report:
+    needs: [build, check]
+    if: ${{ !cancelled() && needs.check.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - name: Download the results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: steps-*
+          path: steps
+      - name: Download the last results
+        # only runs that checked the same thing can be compared
+        if: ${{ env.REPOSITORY == 'keycloak/terraform-provider-keycloak' && env.REF == 'main' }}
+        continue-on-error: true
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=results-main&per_page=1" --jq '.artifacts[0].workflow_run.id // empty')
+          test -n "$id" && gh run download "$id" -R "$GITHUB_REPOSITORY" -n results-main -D previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Write the summary
+        run: |
+          url="$GITHUB_SERVER_URL/$REPOSITORY"
+          about="Provider: [\`$REPOSITORY\`]($url) \`$REF\` at [\`${COMMIT:0:7}\`]($url/commit/$COMMIT). Keycloak: $KEYCLOAK_VERSION. Date: $(date -u +%F)."
+          cat steps/*/fields.jsonl | sort -u > fields.jsonl
+          python3 .github/field-check/report.py --fields fields.jsonl --accepted .github/field-check/accepted.json \
+            --previous previous/results.json --results results.json --summary field-check.md \
+            --title "Field check of the Keycloak provider" --about "$about" steps/*/steps.jsonl
+          cat field-check.md >> "$GITHUB_STEP_SUMMARY"
+        env:
+          COMMIT: ${{ needs.build.outputs.commit }}
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: results-${{ env.REPOSITORY == 'keycloak/terraform-provider-keycloak' && env.REF == 'main' && 'main' || 'other' }}
+          retention-days: 90
+          path: |
+            results.json
+            field-check.md
