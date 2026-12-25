@@ -75,7 +75,7 @@ Add it to `accepted.json`. Every rule there says why the finding is hidden:
 - `"why": "expected behavior"`: the provider does the right thing. `reason` explains why.
 - `"why": "known bug"`: only if there's a good reason to hide a bug from the summary. The rule also needs the URL of its `issue`. Delete it when the bug is fixed.
 
-`fields` is a regular expression for `<resource>.<field>`, and `kinds` are the names in `KINDS` of `report.py`. With `actions`, the rule only covers some of the changes, such as `clear|create-empty`. With `origins`, it only covers values that come from there, such as `other test`. It is then listed at the end of the summary with its reason. Rules that don't match anything any more are named in the log of the report.
+`fields` is a regular expression for `<resource>.<field>`, and `kinds` are the names in `KINDS` of `report.py`. With `actions`, the rule only covers some of the changes, such as `clear|create-empty`. With `origins`, it only covers values that come from there, such as `other test`. With `bases`, it only covers objects with the settings of a `test`, or with `few` or `all` settings. It is then listed at the end of the summary with its reason. Rules that don't match anything any more are named in the log of the report.
 
 ## Check another branch
 

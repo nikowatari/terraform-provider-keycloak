@@ -294,9 +294,9 @@ def main():
         if x.get('why') not in (EXPECTED, KNOWN) or (x['why'] == KNOWN) != ('issue' in x) or not x.get('reason'):
             raise SystemExit(f'{a.accepted}: each rule needs a reason and "why": "{EXPECTED}", or "{KNOWN}" with the URL of an "issue": {x["fields"]}')
 
-    def rule_for(kind, resource, field, action, origin):
+    def rule_for(kind, resource, field, action, origin, base=''):
         for x in accepted:
-            if kind in x['kinds'] and x['regex'].match(f'{resource}.{field}') and re.fullmatch(x.get('actions', '.*'), action) and re.fullmatch(x.get('origins', '.*'), origin or ''):
+            if kind in x['kinds'] and x['regex'].match(f'{resource}.{field}') and re.fullmatch(x.get('actions', '.*'), action) and re.fullmatch(x.get('origins', '.*'), origin or '') and re.fullmatch(x.get('bases', '.*'), base):
                 x['used'] = True
                 return x['reason'] if x['why'] == EXPECTED else f"[{KNOWN.capitalize()}]({x['issue']}): {x['reason']}"
         return None
@@ -316,7 +316,7 @@ def main():
                 steps += 1
             for kind, other in issues(s, (fields.get(key) or {}).get('default')):
                 field = other or s['field']
-                reason = rule_for(kind, s['resource'], field, s['action'], s.get('origin'))
+                reason = rule_for(kind, s['resource'], field, s['action'], s.get('origin'), s['base'])
                 i = (known if reason else found).setdefault((kind, s['resource'], field), {'actions': collections.OrderedDict(), 'bases': set(), 'example': None, 'reason': reason})
                 i['actions'][(s['action'], s['key'] if s['action'] == 'reference' else s['field'] if other else '')] = 1
                 i['bases'].add(s['base'])

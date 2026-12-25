@@ -98,6 +98,16 @@
   {
     "why": "expected behavior",
     "kinds": [
+      "not-written",
+      "other-changed"
+    ],
+    "fields": "keycloak_user\\.federated_identity.*",
+    "bases": "all",
+    "reason": "The identity provider only exists in another test. Keycloak doesn't return identities of identity providers that don't exist."
+  },
+  {
+    "why": "expected behavior",
+    "kinds": [
       "server-error",
       "rejected",
       "ignored",

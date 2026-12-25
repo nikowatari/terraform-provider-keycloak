@@ -1241,6 +1241,9 @@ func (r *fcRun) allSettings() bool {
 			tries = a
 		}
 		for _, v := range tries {
+			if v.origin == "other test" && fcUUID.MatchString(fcText(v.v)) {
+				continue // an ID that only exists in another test
+			}
 			c, ok := add(full, setting{l.path, v.v})
 			if !ok {
 				continue
