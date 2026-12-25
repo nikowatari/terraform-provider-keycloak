@@ -37,7 +37,7 @@ KINDS = {
     'rule': ('A change is refused by Keycloak', 'The configuration is valid for the provider, but Keycloak answers with "400 Bad Request". Often, this is a rule of Keycloak that the message explains.'),
     'kept': ('Keeps its value when it is removed from the configuration',
              'The plan shows no change, and Keycloak keeps the value. This can be intended, but then the documentation should say so.'),
-    'not-read': ('Changes in Keycloak aren\'t noticed', 'The provider doesn\'t read the value back, so a plan doesn\'t show if someone changed it in Keycloak.'),
+    'not-read': ('Changes in Keycloak aren\'t noticed', 'The provider doesn\'t read the value back, so a plan doesn\'t show if someone changed it in Keycloak. The check puts another value into the state, and it is still there after a refresh. The examples are the configured values.'),
 }
 GONE, KEEP = 3, 30  # runs without an issue until it counts as gone, and until it is forgotten
 MINOR = ['rule', 'kept', 'not-read']
@@ -170,13 +170,28 @@ def issues(s, default):
     return out
 
 
-def tidy(x, n=70):
-    """Make an example readable: replace random names and IDs, and shorten it."""
-    x = re.sub(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', '<id>', x)
-    x = re.sub(r'tf-acc[a-z-]*-?\d{6,}', '<name>', x)
-    x = re.sub(r'MII[A-Za-z0-9+/=]{20,}', 'MII…', x)
-    x = {'null': 'not set', 'none': 'no object', '(late)': 'known after apply'}.get(x, x)
-    return x if len(x) <= n else x[:n - 1] + '…'
+RANDOM = re.compile(r'(?P<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|(?P<name>tf-acc[a-z/-]*\d{6,})|(?P<certificate>MII[A-Za-z0-9+/=]{20,})')
+
+
+def readable(*texts, length=60):
+    """Make values readable: replace random names and IDs, and shorten them, but keep their differences visible."""
+    texts = only_differences(*texts)
+    seen = {kind: list(dict.fromkeys(m.group(0) for x in texts for m in RANDOM.finditer(x) if m.lastgroup == kind)) for kind in RANDOM.groupindex}
+
+    def replace(m):
+        values = seen[m.lastgroup]
+        return f"<{m.lastgroup}{f' {values.index(m.group(0)) + 1}' if len(values) > 1 else ''}>"
+    long = [RANDOM.sub(replace, x) for x in texts]
+    out = [shorten(x, length) for x in long]
+    if len(set(out)) < len(set(long)):
+        # the difference was cut off, so begin shortly before it
+        start = max(0, next(i for i, c in enumerate(zip(*(x.ljust(max(map(len, long))) for x in long))) if len(set(c)) > 1) - 15)
+        out = [('…' if start else '') + shorten(x[start:], length) for x in long]
+    return [{'null': 'not set', 'none': 'no object', '(late)': 'known after apply'}.get(x, x) for x in out]
+
+
+def shorten(x, length):
+    return x if len(x) <= length else x[:length - 1] + '…'
 
 
 def count(n, word):
@@ -189,37 +204,46 @@ def code(x):
 
 
 def only_differences(*texts):
-    """Leave out the keys that are the same in all of these maps or blocks."""
-    if not all(re.fullmatch(r'\[?\{.*\}\]?', x, re.S) for x in texts) or max(map(len, texts)) <= 50:
-        return texts
-    parts = [re.split(r', (?=[\w.-]+ = )', x.strip('[{}]')) for x in texts]
-    common = set(parts[0]).intersection(*parts[1:])
-    return [x if len(p) == 1 else '{' + ', '.join([y for y in p if y not in common] + (['…'] if common else [])) + '}' for x, p in zip(texts, parts)]
+    """Leave out the keys or elements that are the same in all of these values."""
+    values = [x for x in texts if x not in EMPTY]
+    if len(set(values)) < 2 or max(map(len, values)) <= 50:
+        return list(texts)
+    for form, separator in ((r'\[?\{.*\}\]?', r', (?=[\w.-]+ = )'), (r'\[".*"\]', r', (?=")')):
+        if all(re.fullmatch(form, x, re.S) for x in values):
+            break
+    else:
+        return list(texts)
+    left, right = ('[', ']') if separator.endswith('")') else ('{', '}')
+    parts = {x: re.split(separator, x.strip('[{}]')) for x in values}
+    common = set.intersection(*map(set, parts.values()))
+    return [x if x not in parts else left + ', '.join([y for y in parts[x] if y not in common] + (['…'] if common else [])) + right for x in texts]
 
 
-def example(e):
+def example(e, kind=''):
     if e.get('error'):
         m = re.search(r'(\d{3} [A-Z][A-Za-z ]+)\. Response body: (.*)', e['error'], re.S)
         message = m.group(1) if m else e['error']
-        detail = re.search(r'"(?:errorMessage|error_description|error)":"([^"]+)"', m.group(2)) if m else None
-        if detail and 'consult the server log' not in detail.group(1):
-            message += ': ' + detail.group(1)
-        return f"{code(tidy(e['before'], 40))} → {code(tidy(e['config'], 40))}: {tidy(message, 110)}"
+        # the most useful part of Keycloak's answer
+        for part in ('errorMessage', 'error_description', 'error') if m else ():
+            detail = re.search(f'"{part}":"([^"]+)"', m.group(2))
+            if detail and 'consult the server log' not in detail.group(1):
+                message += ': ' + detail.group(1)
+                break
+        before, config, message = readable(e['before'], e['config'], message, length=110)
+        return f'{code(shorten(before, 50))} → {code(shorten(config, 50))}: {message}'
     if e.get('lost'):
-        return '<br>'.join(code(tidy(x, 90)) for x in e['lost'][:4]) + (f'<br>and {len(e["lost"]) - 4} more' if len(e['lost']) > 4 else '')
+        return '<br>'.join(code(readable(x, length=90)[0]) for x in e['lost'][:4]) + (f'<br>and {len(e["lost"]) - 4} more' if len(e['lost']) > 4 else '')
     if e.get('other'):
-        name, _, change = e['other'].partition(': ')
-        if ' -> ' not in change:
-            return ''
-        planned, real = only_differences(*change.split(' -> ', 1))
-        return f'planned {code(tidy(planned, 50))}, Keycloak has {code(tidy(real, 50))}'
-    # before is only comparable if there was an object
-    if e['before'] in EMPTY:
-        config, after = only_differences(e['config'], e['after'])
-        before = e['before']
-    else:
-        before, config, after = only_differences(e['before'], e['config'], e['after'])
-    return f"{code(tidy(before, 50))} → {code(tidy(config, 50))}, Keycloak has {code(tidy(after, 50))}"
+        planned, _, real = e['other'].partition(': ')[2].partition(' -> ')
+        planned, real = readable(planned, real)
+        return f'planned {code(planned)}, Keycloak has {code(real)}'
+    if kind == 'not-read':
+        return code(readable(e['config'])[0])
+    if kind == 'inconsistent':
+        before, first, final = readable(e['before'], e['late_plan'], e['plan'])
+        return f'old value {code(before)}, first plan {code(first)}, final plan {code(final)}'
+    before, config, after = readable(e['before'], e['config'], e['after'])
+    return f'{code(before)} → {code(config)}, Keycloak has {code(after)}'
 
 
 def main():
@@ -265,7 +289,7 @@ def main():
                 i['actions'][(s['action'], s['field'] if other else '')] = 1
                 i['bases'].add(s['base'])
                 if i['example'] is None:
-                    i['example'] = {k: s.get(k) for k in ('before', 'config', 'plan', 'after', 'error', 'lost', 'test', 'action', 'base')}
+                    i['example'] = {k: s.get(k) for k in ('before', 'config', 'late_plan', 'plan', 'after', 'error', 'lost', 'test', 'action', 'base')}
                     if other:
                         i['example']['other'] = next((o for o in s.get('others') or [] if o.startswith(other + ': ')), other + ': ')
     # a late value doesn't need its own entry if the same change also fails with a known value
@@ -346,7 +370,7 @@ def summary(a, fields, results, known, missing, checked, steps, changes):
     if minor:
         out += ['', 'Less important, often intended:', '', '| Issue | Fields | What happens |', '|---|---|---|']
         out += [f'| [{KINDS[k][0]}](#user-content-{k}) | {len(groups[k])} | {KINDS[k][1]} |' for k in minor]
-    out += ['', '## Fields', '', 'In the examples, the first value is the old one in Keycloak and the second one is the configured one.', '']
+    out += ['', '## Fields', '', 'Examples are written as `old value` → `configured value`. `<name>` and `<id>` stand for random names and IDs, with a number if there are several.', '']
     for k in order:
         table = ['| Field | Resource | When | Example |', '|---|---|---|---|']
         rows = collections.defaultdict(list)  # the same field often has the same issue in several resources
@@ -355,7 +379,7 @@ def summary(a, fields, results, known, missing, checked, steps, changes):
         for field, items in sorted(rows.items(), key=lambda x: (-len(x[1]), min(i['resource'] for i in x[1]), x[0])):
             text = when({'kind': k, 'actions': list(dict.fromkeys(a for i in items for a in i['actions'])), 'bases': sorted({b for i in items for b in i['bases']})})
             names = ', '.join(sorted(i['resource'][len('keycloak_'):] for i in items))
-            table.append(f"| {'several' if field == '*' else '`' + field + '`'} | {f'**{len(items)} resources:** ' if len(items) > 1 else ''}{names} | {text} | {example(items[0]['example'])} |")
+            table.append(f"| {'several' if field == '*' else '`' + field + '`'} | {f'**{len(items)} resources:** ' if len(items) > 1 else ''}{names} | {text} | {example(items[0]['example'], k)} |")
         head = f'<a id="{k}"></a>\n\n### {KINDS[k][0]} ({len(groups[k])})\n\n'
         if k in MINOR or len(groups[k]) > 60:
             out += [head + '<details><summary>Show the fields</summary>', ''] + table + ['', '</details>', '']
@@ -370,7 +394,7 @@ def summary(a, fields, results, known, missing, checked, steps, changes):
         out += ['', '</details>', '']
     if missing:
         out += [f'<details><summary>Not checked: {count(len(missing), 'field')}</summary>', '', '| Field | Reason |', '|---|---|']
-        out += [f"| `{r}.{f}` | {tidy(e, 200).replace('|', chr(92) + '|') or 'No test creates an object with this field'} |" for (r, f), e in sorted(missing.items())]
+        out += [f"| `{r}.{f}` | {readable(e, length=200)[0].replace('|', chr(92) + '|') or 'No test creates an object with this field'} |" for (r, f), e in sorted(missing.items())]
         out += ['', '</details>', '']
     return '\n'.join(out) + '\n'
 
