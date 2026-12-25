@@ -104,7 +104,7 @@ class Example:
 
     def __init__(self, step, everything=False):
         self.type, self.step = step['resource'], step
-        self.refs = {}  # value -> expression, field, object
+        self.refs = {}  # value -> expression, field, object, see refer_to
         world = [dict(o) for o in step.get('world') or []]
         for o in world:
             if o['type'] == 'keycloak_realm' and o.get('data') and o['values'].get('id') != 'master':
@@ -118,20 +118,10 @@ class Example:
                 world.insert(0, {'type': 'keycloak_realm', 'config': {'realm': name}, 'values': {'id': name}})
         world = [o for n, o in enumerate(world) if not any(o['type'] == p['type'] and o['config'] == p['config'] for p in world[:n])]
         world.sort(key=lambda o: o['type'] != 'keycloak_realm')
+        self.refer_to(world)
         if not everything:
-            needed = self.needed(world, configs)
-            world = [o for o in world if id(o) in needed]
-        count, number = collections.Counter(o['type'] for o in world), collections.Counter()
-        for o in world:
-            label = o['type'][len('keycloak_'):]
-            if count[o['type']] > 1:
-                number[o['type']] += 1
-                label += f"_{number[o['type']]}"
-            o['label'] = label
-            o['address'] = ('data.' if o.get('data') else '') + f"{o['type']}.{label}"
-            for k, value in sorted(o['values'].items(), key=lambda x: x[0] != 'id'):
-                if len(value) > 3 and not (o['type'] == 'keycloak_realm' and k != 'id'):
-                    self.refs.setdefault(value, (f"{o['address']}.{k}", k, o))
+            world = self.needed(world, configs)
+            self.refer_to(world)
         if everything:
             # there can be dependencies that the configuration doesn't show, so keep the order of the test
             for n, o in enumerate(world[1:], 1):
@@ -146,16 +136,33 @@ class Example:
                 o['config'].pop('admin_permissions_enabled', None)
         self.objects = world
 
-    @staticmethod
-    def needed(world, configs):
-        found, todo = set(), list(configs)
+    def refer_to(self, world):
+        """Name the objects, and find out how to refer to their values."""
+        self.refs = {}
+        count, number = collections.Counter(o['type'] for o in world), collections.Counter()
+        for o in world:
+            label = o['type'][len('keycloak_'):]
+            if count[o['type']] > 1:
+                number[o['type']] += 1
+                label += f"_{number[o['type']]}"
+            o['label'] = label
+            o['address'] = ('data.' if o.get('data') else '') + f"{o['type']}.{label}"
+        # the IDs first, because other objects can contain them as well
+        for o, k, value in sorted(((o, k, v) for o in world for k, v in o['values'].items()), key=lambda x: x[1] != 'id'):
+            if len(value) > 3 and not (o['type'] == 'keycloak_realm' and k != 'id'):
+                self.refs.setdefault(value, (f"{o['address']}.{k}", k, o))
+
+    def needed(self, world, configs):
+        """The objects that the configurations refer to, directly or through others."""
+        found, todo = set(), [(c, None) for c in configs]
         while todo:
-            text = set(strings(todo.pop()))
+            config, me = todo.pop()
+            text = self.body(config, me=me)
             for o in world:
-                if id(o) not in found and any(v in text for v in o['values'].values() if len(v) > 3):
+                if id(o) not in found and re.search(rf"(?<![\w.]){re.escape(o['address'])}\.", text):
                     found.add(id(o))
-                    todo.append(o['config'])
-        return found
+                    todo.append((o['config'], o))
+        return [o for o in world if id(o) in found]
 
     def value(self, v, field, own=False, me=None):
         if late(v):
@@ -498,7 +505,7 @@ def reproduce(key, finding, servers, options):
     reasons = []
     for step in finding['candidates']:
         for everything in (False, True):
-            again = False  # whether the same step can work with more objects
+            more = False  # whether the same step can work on another server, or with more objects
             for server in order:
                 def run(step, uses_first=True):
                     return {**try_example(step, everything, kind, field, servers[server], options, uses_first), 'features': FEATURES[server]}
@@ -517,13 +524,13 @@ def reproduce(key, finding, servers, options):
                         except CantShow as other:
                             e = other
                     reasons.append(f"{step['action']}{' (with all objects)' if everything else ''} on {server}: {e}")
-                    again = bool(re.search('^an earlier apply fails|^the apply', str(e)))
+                    more = bool(re.search('^an earlier apply fails|^the apply', str(e)))
                 except (subprocess.TimeoutExpired, ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
                     reasons.append(f"{step['action']} on {server}: {type(e).__name__} {e}")
-                    again = False
-                if not again:
+                    more = False
+                if not more:
                     break
-            if not again:
+            if not more:
                 break
     return {'reason': reasons[-1] if reasons else 'There is no candidate.', 'reasons': reasons}
 

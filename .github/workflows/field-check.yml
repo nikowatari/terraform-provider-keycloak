@@ -185,8 +185,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
-        shards: [3]
+        shard: [1, 2, 3, 4, 5]
+        shards: [5]
     steps:
       - *checkout
       - *download-build

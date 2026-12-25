@@ -91,7 +91,7 @@ def code(x):
 
 def show(v):
     """A value for a sentence, if it is short enough. The braces are for fill()."""
-    text = 'nothing' if v in (None, [], {}) else code(json.dumps(v, ensure_ascii=False))
+    text = 'empty' if v in (None, '', [], {}) else code(json.dumps(v, ensure_ascii=False))
     return text.replace('{', '{{').replace('}', '}}') if len(text) <= 80 else None
 
 
