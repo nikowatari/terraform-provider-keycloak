@@ -72,7 +72,7 @@ Each finding has a few candidates, the simplest one first. If one shows the prob
 
 Set `CREATE_ISSUES` to `true` at the top of [the workflow](../workflows/field-check.yml), and allow issues in the settings of the repository. Then the nightly run creates an issue for every finding that has none, and the summary links them. As long as it is `false`, nothing is created, and the summary ends with a preview: all issues and comments exactly as they would be made.
 
-- If a finding is found again after its issue was closed, the issue is reopened, with a comment that says what was found.
+- If a finding is found again after its issue was closed, the issue is reopened, with a comment that says what was found. The text of the issue gets the versions of this run (Keycloak, Terraform, and the commit of the provider), and its example and output. If somebody has edited the title or the text, only the versions in the text change, and the new example is in the comment.
 - If none of the findings of an issue was found in three runs in a row, although their fields were checked, the issue is closed, with a comment. The same happens if `accepted.json` says that it is expected behavior.
 - An issue has the sections of [Keycloak's template for bug reports](https://github.com/keycloak/.github/blob/main/.github/ISSUE_TEMPLATE/bug.yml). The steps and the output come from the example.
 - Findings of the same kind, with the same kind of change and the same error, go into the same issue if they share a field or a resource. They usually have the same cause.

@@ -210,13 +210,24 @@ def body(findings, examples, table, version, keycloak, run):
         f'---\n\nFound and reproduced by the [field check]({run}).' if run else ''.strip()]).strip()
 
 
-def again(findings, examples, version, run):
+def update(text, version, keycloak, run):
+    """Change only the versions in the text of an issue, and the link to the run."""
+    text = re.sub(r'^(### Version)[ \t]*\n.*?(?=^#|^---|^<!--|\Z)', lambda m: f'{m.group(1)}\n\n{version}\n\n', text.replace('\r\n', '\n'),
+                  count=1, flags=re.S | re.M)
+    text = re.sub(r'(quay\.io/keycloak/keycloak:)[\w.-]+', lambda m: m.group(1) + keycloak, text)
+    return re.sub(r'(reproduced by the \[field check\]\()[^)]*', lambda m: m.group(1) + run, text)
+
+
+def again(findings, examples, version, keycloak, run, edited):
     """The comment for an issue that is opened again."""
     key = best(findings, examples)
     kind, name = key.split(' ', 1)
     resource, field = name.split('.', 1)
     names = collections.OrderedDict((k.split(' ', 1)[1], 1) for k in findings)
-    return '\n\n'.join([
-        f"The [field check]({run}) found and reproduced this again, so the issue is open again: " + ', '.join(code(re.sub(r'\.\*$', '', x)) for x in names),
-        version, actual(kind, resource, field, examples[key]),
-        'If this is expected behavior, add a rule to `accepted.json`. Then the check closes the issue, and it stays closed.'])
+    out = [f"The [field check]({run}) found and reproduced this again, so the issue is open again: " + ', '.join(code(re.sub(r'\.\*$', '', x)) for x in names), version]
+    if edited:
+        out += ['The text of the issue was edited by hand, so only the versions in it were updated. This is the example of this run:',
+                actual(kind, resource, field, examples[key]), steps(resource, examples[key], keycloak)]
+    else:
+        out += ['The text of the issue now has these versions, and the example and the output of this run.']
+    return '\n\n'.join(out + ['If this is expected behavior, add a rule to `accepted.json`. Then the check closes the issue, and it stays closed.'])

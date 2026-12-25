@@ -468,7 +468,8 @@ def main():
                 return '\n'.join(table(results[findings[0]]['kind'], [results[k] for k in findings], examples=False))
             actions = github.plan(issues_, main_ones, shown, finished, texts.TITLES.get,
                                   lambda findings: texts.body(findings, shown, rows, a.version, a.keycloak, a.run),
-                                  lambda findings: texts.again(findings, shown, a.version, a.run), a.version)
+                                  lambda findings, edited: texts.again(findings, shown, a.version, a.keycloak, a.run, edited),
+                                  lambda text: texts.update(text, a.version, a.keycloak, a.run), a.version)
             if a.preview:
                 failed = {k: examples.get(k, {}).get('reason', 'It was not tried.') for k in main_ones if k not in shown}
                 open(a.preview, 'w').write(github.preview(actions, failed))
