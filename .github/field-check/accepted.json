@@ -79,10 +79,11 @@
       "not-written",
       "ignored",
       "ignored-late",
-      "other-changed"
+      "other-changed",
+      "refused"
     ],
     "fields": "keycloak_user\\.(attributes|federated_identity.*)|keycloak_(user|group)_roles\\.role_ids|keycloak_openid_client_role_policy\\.role(\\.id)?",
-    "origins": "other test",
+    "origins": "other test|made up",
     "reason": "The value comes from another test, and doesn't fit here, for example because the user profile doesn't have the attribute."
   },
   {
@@ -94,7 +95,8 @@
       "ignored-late",
       "not-written",
       "import-ignored",
-      "every-plan"
+      "every-plan",
+      "refused"
     ],
     "fields": "(?!keycloak_openid_client\\.authentication_flow_binding_overrides).*[._](id|identity_provider_alias)",
     "actions": "clear|clear-late|create-empty|create-late|import-empty",
@@ -169,5 +171,29 @@
     ],
     "fields": "keycloak_(ldap_custom_mapper|realm_client_registration_policy)\\.config",
     "reason": "Keycloak only stores the settings that belong to the type of the object."
+  },
+  {
+    "why": "expected behavior",
+    "kinds": [
+      "refused"
+    ],
+    "fields": "keycloak_realm\\.registration_email_as_username",
+    "reason": "duplicate_emails_allowed keeps its value when it is removed from the configuration, and the message names it."
+  },
+  {
+    "why": "expected behavior",
+    "kinds": [
+      "not-written"
+    ],
+    "fields": "keycloak_openid_client_role_policy\\.type",
+    "reason": "The type of a role policy is always role."
+  },
+  {
+    "why": "expected behavior",
+    "kinds": [
+      "not-written"
+    ],
+    "fields": "keycloak_openid_client_js_policy\\.code",
+    "reason": "Keycloak returns the source of the script. The documentation recommends ignore_changes."
   }
 ]

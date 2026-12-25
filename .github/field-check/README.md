@@ -26,7 +26,8 @@ The summary starts with what is new or gone. An issue is new if none of the last
 - **Create the object with almost all settings at once.**
 - **Import an object with almost no settings in the configuration, and change it.** The other settings in Keycloak have to stay.
 - **Change an object that another one refers to**, if a value of the other one depends on it. For example, the path of a group contains the name of its parent.
-- **Set each field on an object that has almost no other settings, and then change something else.** That has to work as well.
+- **Create an object with only this field and what is required, and then change something else.** That has to work as well.
+- **Try a change again with a new object if it fails.** If that works, the change should have worked, too.
 
 ## What it can't find
 

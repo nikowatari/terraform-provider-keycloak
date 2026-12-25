@@ -797,6 +797,9 @@ func (r *fcRun) reread(l fcLeaf, o fcObject) string {
 	return fcTextAt(n.state, l.path)
 }
 
+// fcIsAlias tells if an object without the value couldn't be deleted any more, because the alias is a part of all requests.
+func fcIsAlias(l fcLeaf) bool { return l.path == "alias" && l.s.Required }
+
 type fcChange struct {
 	action string
 	value  fcValue
@@ -816,7 +819,7 @@ func fcChanges(l fcLeaf, now, other fcValue) []fcChange {
 			add("change-late", other.v, other.origin, unknown)
 		}
 	}
-	if zero, ok := fcZero(l.ty); ok {
+	if zero, ok := fcZero(l.ty); ok && !fcIsAlias(l) {
 		add("clear", zero, "empty", cty.NilVal)
 		if !l.block {
 			add("clear-late", zero, "empty", unknown)
@@ -1027,7 +1030,7 @@ func (r *fcRun) create(l fcLeaf, now fcValue, c1 cty.Value) {
 		late  bool
 	}
 	variants := []variant{{"", now, false}}
-	if zero, ok := fcZero(l.ty); ok {
+	if zero, ok := fcZero(l.ty); ok && !fcIsAlias(l) {
 		variants = append(variants, variant{"-empty", fcValue{zero, "empty"}, false})
 	}
 	if !l.s.Required && !l.block {
@@ -1075,16 +1078,42 @@ func (r *fcRun) importing(config cty.Value) *fcRun {
 func (r *fcRun) fewest() (cty.Value, bool) {
 	before := r.base
 	defer func() { r.base = before }()
+	unset := func(leaves ...fcLeaf) bool {
+		c := r.base
+		m := c.AsValueMap()
+		for _, l := range leaves {
+			m[l.path] = fcUnset(l)
+		}
+		n := cty.ObjectVal(m)
+		if r.validate(n) != nil {
+			return false
+		}
+		if _, err := r.plan(r.none(), n); err != nil {
+			return false
+		}
+		if r.base = n; r.recreate() {
+			return true
+		}
+		r.base = c
+		return false
+	}
+	var left []fcLeaf
 	for _, l := range fcLeaves(r.res, r.ty) {
 		if strings.Contains(l.path, ".") || l.s.Required || r.base.GetAttr(l.path).IsNull() || (l.block && r.base.GetAttr(l.path).LengthInt() == 0) {
 			continue
 		}
-		c := r.base
-		m := c.AsValueMap()
-		m[l.path] = fcUnset(l)
-		if n := cty.ObjectVal(m); r.validate(n) == nil {
-			if r.base = n; !r.recreate() {
-				r.base = c
+		if !unset(l) {
+			left = append(left, l)
+		}
+	}
+	// some settings can only be removed together, such as a flow and its redirect URIs
+	for i := 0; i < len(left) && len(left) <= 8; i++ {
+		for j := i + 1; j < len(left); j++ {
+			if unset(left[i], left[j]) {
+				left = append(left[:j], left[j+1:]...)
+				left = append(left[:i], left[i+1:]...)
+				i--
+				break
 			}
 		}
 	}
@@ -1100,21 +1129,7 @@ func (r *fcRun) fieldWithFewSettings(l fcLeaf) {
 	if !ok {
 		return
 	}
-	// does a change of something else still work, now that this field is set?
-	if r.driver != "" && r.driver != strings.Split(l.path, ".")[0] {
-		for _, d := range fcLeaves(r.res, r.ty) {
-			if d.path != r.driver {
-				continue
-			}
-			if v, ok := r.otherValue(d); ok {
-				m := c1.AsValueMap()
-				m[r.driver] = v
-				if c := cty.ObjectVal(m); r.validate(c) == nil && !r.step(l, "update:"+r.driver, now, c, cty.NilVal, cty.NilVal) && !r.goTo(c1) {
-					return
-				}
-			}
-		}
-	}
+	r.createAndUpdate(l, now, c1)
 	// all allowed values, one after the other, and back to the first one
 	if a := r.allowed(l); len(a) > 1 && len(a) <= 12 {
 		for _, v := range append(a, now) {
@@ -1125,7 +1140,7 @@ func (r *fcRun) fieldWithFewSettings(l fcLeaf) {
 	}
 	for _, x := range []fcChange{{"clear", fcValue{cty.NilVal, "empty"}, cty.NilVal}, {"remove", fcValue{fcUnset(l), "empty"}, cty.NilVal}} {
 		if x.action == "clear" {
-			if x.value.v, ok = fcZero(l.ty); !ok {
+			if x.value.v, ok = fcZero(l.ty); !ok || fcIsAlias(l) {
 				continue
 			}
 		} else if l.s.Required {
@@ -1137,6 +1152,31 @@ func (r *fcRun) fieldWithFewSettings(l fcLeaf) {
 	}
 	r.ignored(l, now, r.second(l, now), c1)
 	r.reset(l)
+}
+
+// createAndUpdate creates the object with the field, and then changes something else. That has to work as well.
+func (r *fcRun) createAndUpdate(l fcLeaf, now fcValue, c1 cty.Value) {
+	if r.driver == "" || r.driver == strings.Split(l.path, ".")[0] || r.destroy(r.cur) != nil {
+		return
+	}
+	r.cur = r.none()
+	if !r.step(l, "create", now, c1, cty.NilVal, cty.NilVal) {
+		return
+	}
+	for _, d := range fcLeaves(r.res, r.ty) {
+		if d.path != r.driver {
+			continue
+		}
+		if v, ok := r.otherValue(d); ok {
+			m := c1.AsValueMap()
+			m[r.driver] = v
+			if c := cty.ObjectVal(m); r.validate(c) == nil {
+				// the new value of the other field can be wrong, so an error only counts if a new object can have it
+				r.step(l, "update:"+r.driver, fcValue{now.v, "made up"}, c, cty.NilVal, cty.NilVal)
+			}
+		}
+	}
+	r.goTo(c1)
 }
 
 // allSettings creates the object with as many settings as possible, and checks all of them. After that, it imports the

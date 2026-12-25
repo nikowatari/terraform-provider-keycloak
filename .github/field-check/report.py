@@ -243,6 +243,8 @@ def example(e, kind=''):
                 message += ': ' + detail.group(1)
                 break
         before, config, message = readable(e['before'], e['config'], message, length=110)
+        if e['action'] == 'update':
+            return f'the value is {code(shorten(config, 50))}, and `{e["key"]}` changes: {message}'
         return f'{code(shorten(before, 50))} → {code(shorten(config, 50))}: {message}'
     if e.get('lost'):
         return '<br>'.join(code(readable(x, length=90)[0]) for x in e['lost'][:4]) + (f'<br>and {len(e["lost"]) - 4} more' if len(e['lost']) > 4 else '')

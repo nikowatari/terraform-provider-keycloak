@@ -146,6 +146,7 @@ type fcEntry struct {
 	Config  json.RawMessage `json:"config"`
 	Set     []string        `json:"set"`     // the fields that have a value
 	Changes []string        `json:"changes"` // the fields for which the test also has another valid value
+	Refers  []string        `json:"refers"`  // the fields that refer to another object
 }
 
 var (
@@ -173,6 +174,9 @@ func (s *fcServer) record(typ string, created bool, config cty.Value, ty cty.Typ
 			continue
 		}
 		e.Set = append(e.Set, l.path)
+		if slices.ContainsFunc(known, func(y *fcKnown) bool { return y.typ != "keycloak_realm" && fcRefersTo(v, y) }) {
+			e.Refers = append(e.Refers, l.path)
+		}
 		if len(fcOtherReferences(known, v)) > 0 || slices.ContainsFunc(before, func(c cty.Value) bool { o := fcFirst(c, l.path); return !fcEmpty(o) && !fcSame(o, v) }) {
 			e.Changes = append(e.Changes, l.path)
 		}

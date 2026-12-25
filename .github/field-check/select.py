@@ -31,6 +31,7 @@ def check(corpus, fields, shard, count, other=''):
         leaves[f['resource']].append(f['field'])
     units = []  # (cost, resource, part, parts)
     tests = {}  # resource -> test -> fields that have a value
+    refers = collections.defaultdict(lambda: collections.defaultdict(set))  # the same for fields that refer to other objects
     for file in glob.glob(os.path.join(corpus, '*.jsonl')):
         resource = os.path.basename(file)[:-len('.jsonl')]
         sets = collections.defaultdict(set)
@@ -38,6 +39,7 @@ def check(corpus, fields, shard, count, other=''):
             e = json.loads(line)
             if e['created']:
                 sets[e['test']] |= set(e['set'] or [])
+                refers[resource][e['test']] |= set(e['refers'] or [])
         for line in open(file):
             e = json.loads(line)
             if e['test'] in sets:
@@ -74,8 +76,10 @@ def check(corpus, fields, shard, count, other=''):
                           if any(prefix + f in tests[resource][t] for t in picked)}
         for f in leaves[resource]:
             plan[resource].setdefault(f, picked[0])
-        # the first test has the most settings
-        plan[resource].update(all=picked[0], few=picked[min(1, len(picked) - 1)])
+        # the check can add other settings by itself, but no references to objects that don't exist
+        most = max(sorted(tests[resource]), key=lambda t: (len(refers[resource][t]), sum(not x.startswith('change ') for x in tests[resource][t]), t in picked))
+        chosen.add(most)
+        plan[resource].update(all=most, few=next((t for t in picked if t != most), most))
     return {'ONLY': ' '.join(f'{r}:{i}/{n}' for _, r, i, n in mine), 'TESTS': '^(' + '|'.join(sorted(chosen)) + ')$',
             'PLAN': json.dumps(plan)}
 

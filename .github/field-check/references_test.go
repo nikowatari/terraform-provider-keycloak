@@ -119,14 +119,14 @@ func fcOtherReferences(known []*fcKnown, v cty.Value) []cty.Value {
 		var out []cty.Value
 		for _, y := range known {
 			if y.typ == "keycloak_realm" {
-				continue // everything else that the object refers to is in the same realm
+				continue // everything that the object refers to is in the same realm
 			}
 			for _, k := range fcReferenceFields {
 				if fcAttribute(y.cur.state, k) != text {
 					continue
 				}
 				for _, z := range known {
-					if o := fcAttribute(z.cur.state, k); z.typ == y.typ && o != "" && o != text {
+					if o := fcAttribute(z.cur.state, k); z.typ == y.typ && o != "" && o != text && fcRealm(z.config) == fcRealm(y.config) {
 						out = append(out, cty.StringVal(o))
 					}
 				}
@@ -158,8 +158,19 @@ func fcOtherReferences(known []*fcKnown, v cty.Value) []cty.Value {
 	return nil
 }
 
+func fcRefersTo(v cty.Value, y *fcKnown) bool {
+	return slices.ContainsFunc(fcReferenceFields, func(k string) bool {
+		text := fcAttribute(y.cur.state, k)
+		return text != "" && slices.Contains(fcStrings(v), text)
+	})
+}
+
 // fcReferenceFields are the fields that other resources can refer to.
 var fcReferenceFields = []string{"id", "resource_server_id", "alias", "name", "client_id", "path", "username", "service_account_user_id"}
+
+func fcRealm(config cty.Value) string {
+	return fcAttribute(config, "realm_id") + fcAttribute(config, "realm")
+}
 
 func fcAttribute(state cty.Value, k string) string {
 	if state.IsNull() || !state.Type().HasAttribute(k) {
