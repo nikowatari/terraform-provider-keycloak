@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -176,7 +177,7 @@ func fcCheckObject(t *fcTarget, config cty.Value, created fcObject) (fcObject, b
 					if leaves[path].s.WriteOnly != (prefix == "secret ") {
 						continue
 					}
-					if fcPlanned == nil && (!pass && corpus.set[path] && p.tries[k] == 0) || fcPlanned == nil && (pass && len(t.siblings) == 1 && corpus.pairs[path] && p.tries[k] == 0) {
+					if fcPlanned == nil && (!pass && corpus.set[path] && p.tries[k] == 0) || fcPlanned == nil && (pass && len(t.siblings) == 1 && corpus.changes[path] && p.tries[k] == 0) {
 						continue
 					}
 					p.busy[k]++
@@ -196,26 +197,6 @@ func fcCheckObject(t *fcTarget, config cty.Value, created fcObject) (fcObject, b
 		})
 	}
 	r := &fcRun{fcTarget: t, corpus: corpus, kind: "test", base: config, cur: created, at: config, first: created}
-	if x, ok := fcExtraFields[t.test]; ok {
-		if x.resource != t.typ || part.index > 0 {
-			return created, false
-		}
-		done := false
-		fcWith(t.typ, func(p *fcProgress) { done = p.done[t.test] > 0; p.done[t.test]++ })
-		if done {
-			return created, false
-		}
-		r.kind = "few"
-		r.createWithAll(fcLeaves(t.res, t.ty))
-		r.findNoise()
-		r.findDriver()
-		for _, path := range x.fields {
-			if !fcLate() && r.recreate() {
-				r.field(leaves[path])
-			}
-		}
-		return r.cur, r.recreate()
-	}
 	fields, secrets := take("", 40, true), take("secret ", 5, false)
 	few, all := false, false
 	fcWith(t.typ, func(p *fcProgress) {
@@ -273,6 +254,8 @@ func fcCheckObject(t *fcTarget, config cty.Value, created fcObject) (fcObject, b
 	return r.cur, true
 }
 
+var fcUUID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-`)
+
 func fcLate() bool { return time.Now().After(fcDeadline) }
 
 func fcBool(b bool) int {
@@ -293,9 +276,23 @@ func (r *fcRun) values(l fcLeaf, n int) []fcValue {
 		}
 	}
 	add(fcFirst(r.base, l.path), "object")
+	if s, ok := l.s.Default.(string); ok && l.ty == cty.String {
+		add(cty.StringVal(s), "allowed")
+	}
+	for _, v := range fcOtherReferences(r.known, fcFirst(r.base, l.path)) {
+		add(v, "sibling")
+	}
 	for _, c := range r.siblings {
 		for _, v := range fcGet(c, l.path) {
 			add(v, "sibling")
+		}
+	}
+	// what the test itself uses later, apart from IDs, which are different every time
+	for i, c := range r.corpus.configs {
+		for _, v := range fcGet(c, l.path) {
+			if r.corpus.tests[i] == r.test && !fcUUID.MatchString(fcText(v)) {
+				add(v, "other test")
+			}
 		}
 	}
 	if l.ty == cty.String {
@@ -707,8 +704,8 @@ func (r *fcRun) try(l fcLeaf, action string, v fcValue, config, late, planned ct
 				r.cur = n
 			}
 		}
-		if req.status == 0 && !prior.state.IsNull() && planned.RawEquals(config) {
-			// the provider refuses it, not Keycloak: would it also do that for a new object?
+		if (req.status == 0 || v.origin == "other test" || v.origin == "made up") && !prior.state.IsNull() && planned.RawEquals(config) {
+			// is the value wrong, or only the change? It should work if a new object can have it
 			if r.destroy(r.cur) == nil {
 				r.cur = r.none()
 				if n, e := r.change(r.cur, config); e == nil {
@@ -763,7 +760,7 @@ func (r *fcRun) reread(l fcLeaf, o fcObject) string {
 	other := cty.NilVal
 	switch {
 	case l.block && !strings.Contains(l.path, ".") && fcEmpty(fcFirst(o.state, l.path)):
-		// a block that Keycloak doesn't have any more
+		// a block that Keycloak doesn't have
 		for _, c := range r.corpus.configs {
 			for _, b := range fcGet(c, l.path) {
 				if !fcEmpty(b) {
@@ -793,6 +790,9 @@ func (r *fcRun) reread(l fcLeaf, o fcObject) string {
 	n, _, err := r.read(fcObject{s, o.private})
 	if err != nil || n.state.IsNull() {
 		return ""
+	}
+	if l.block && !fcSame(fcFirst(n.state, l.path), other) {
+		return "" // the next plan shows a difference
 	}
 	return fcTextAt(n.state, l.path)
 }
@@ -913,7 +913,10 @@ func (r *fcRun) field(l fcLeaf) bool {
 		if !r.goTo(c1) {
 			break
 		}
-		r.step(l, ch.action, ch.value, c, late, cty.NilVal)
+		ok = r.step(l, ch.action, ch.value, c, late, cty.NilVal)
+		if ok && ch.action == "clear" && fcEmpty(fcFirst(r.cur.state, l.path)) {
+			r.step(l, "set-again", now, c1, cty.NilVal, cty.NilVal)
+		}
 		if ch.action == "remove" {
 			if late, ok := r.with(l.path, cty.UnknownVal(l.ty)); ok {
 				r.step(l, "set-late", now, c1, late, cty.NilVal)
@@ -1096,6 +1099,21 @@ func (r *fcRun) fieldWithFewSettings(l fcLeaf) {
 	now, c1, ok := r.setAny(l)
 	if !ok {
 		return
+	}
+	// does a change of something else still work, now that this field is set?
+	if r.driver != "" && r.driver != strings.Split(l.path, ".")[0] {
+		for _, d := range fcLeaves(r.res, r.ty) {
+			if d.path != r.driver {
+				continue
+			}
+			if v, ok := r.otherValue(d); ok {
+				m := c1.AsValueMap()
+				m[r.driver] = v
+				if c := cty.ObjectVal(m); r.validate(c) == nil && !r.step(l, "update:"+r.driver, now, c, cty.NilVal, cty.NilVal) && !r.goTo(c1) {
+					return
+				}
+			}
+		}
 	}
 	// all allowed values, one after the other, and back to the first one
 	if a := r.allowed(l); len(a) > 1 && len(a) <= 12 {

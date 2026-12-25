@@ -2,7 +2,7 @@
 """Turn the results of the field check into a list of issues and a summary.
 
 report.py --fields fields.jsonl --accepted accepted.json --results results.json --summary summary.md
-          [--previous results.json] [--title text] [--about markdown] <out.jsonl>...
+          [--previous results.json] [--title text] [--about markdown] [--issues owner/repository] <out.jsonl>...
 """
 import argparse
 import collections
@@ -20,7 +20,8 @@ KINDS = {
     'server-error': ('The apply fails: error 500 or 404',
                      'The configuration is valid for the provider, but Keycloak answers a request with "500 Internal Server Error" or "404 Not Found".'),
     'rejected': ('The apply fails without an optional field', 'The provider says that the field is optional, but without it, Keycloak answers with "400 Bad Request".'),
-    'refused': ('A valid change is refused', 'The provider refuses the change because of old values, or values that Keycloak has added. They aren\'t in the configuration, and the same configuration works for a new object.'),
+    'fixed-value': ('A change needs a new object', 'The plan shows an update, but Keycloak answers that the value of an existing object can\'t be changed. Terraform should replace the object.'),
+    'refused': ('A valid change fails', 'The plan or the apply fails, although the same configuration works for a new object. For example, the provider refuses it because of an old value, or it should replace the object.'),
     'ignored': ('A change is ignored', 'The configuration changes, but the plan shows no change. Keycloak keeps the old value.'),
     'ignored-late': ('A value that is known only after the apply is ignored',
                      'The value comes from another resource that changes in the same apply. The apply succeeds, but Keycloak keeps the old value until the next one.'),
@@ -39,6 +40,7 @@ KINDS = {
              'The plan shows no change, and Keycloak keeps the value. This can be intended, but then the documentation should say so.'),
     'not-read': ('Changes in Keycloak aren\'t noticed', 'The provider doesn\'t read the value back, so a plan doesn\'t show if someone changed it in Keycloak. The check puts another value into the state, or a block that Keycloak doesn\'t have, and it is still there after a refresh. The examples are the configured values.'),
 }
+EXPECTED, KNOWN = 'expected behavior', 'known bug'  # why something in accepted.json is hidden
 GONE, KEEP = 3, 30  # runs without an issue until it counts as gone, and until it is forgotten
 MINOR = ['rule', 'kept', 'not-read']
 
@@ -47,6 +49,7 @@ ACTIONS = {
     'clear': 'changing it to an empty value', 'clear-late': 'a value that is known only after the apply, and is empty',
     'remove': 'removing the field', 'set-late': 'setting it for the first time, to a value that is known only after the apply',
     'remove-one': 'removing one element', 'change-late-element': 'one element that is known only after the apply',
+    'set-again': 'setting it again after it was empty', 'update': 'any other change while it is set',
     'key-change': 'changing the value of a key', 'key-change-late': 'a new value of a key that is known only after the apply',
     'key-clear': 'changing the value of a key to an empty text', 'key-remove': 'removing a key',
     'key-clear-late': 'a value of a key that is known only after the apply, and is empty', 'key-add-empty': 'adding a key with an empty value',
@@ -101,10 +104,15 @@ def issues(s, default):
     if s.get('error'):
         if 'crash in' in s['error']:
             return [('crash', None)]
-        if s.get('refused') and s['origin'] in ('object', 'sibling', 'allowed'):
+        fixed = re.search("(can ?not|can't) (be changed|change the)", s['error'], re.I)
+        # after an error in the apply, the check has created a new object with the same configuration
+        if s.get('refused') and not fixed and (s['stage'] == 'apply' or s['origin'] in ('object', 'sibling', 'allowed')):
             return [('refused', None)]
         if s['stage'] not in ('apply', 'read', 'destroy') or not s.get('status'):
             return []
+        # Keycloak says that before it looks at the new value, so it doesn't matter if that one is valid
+        if s['status'] == 400 and fixed and not s.get('replaced') and not action.startswith(('create', 'import')):
+            return [('fixed-value', None)]
         # a made-up value, or the ID of an object that is gone, can't work
         if s['origin'] not in ('object', 'sibling', 'allowed', 'empty') or action in ('set', 'key-add-empty') and s['origin'] != 'allowed':
             return []
@@ -120,6 +128,8 @@ def issues(s, default):
         return [] if plan == '(late)' or same(plan, after) else [('other-changed', None)]
     if action.startswith('secret'):
         return [('secret', None)] if s.get('sent') == 'no' else []
+    if action == 'update' and not s.get('others'):
+        return []
     if s.get('lost'):
         return [('import-lost', None)]
     if action == 'import-update':
@@ -264,6 +274,7 @@ def main():
     a.add_argument('--previous')
     a.add_argument('--title', default='Field check')
     a.add_argument('--about', default='')
+    a.add_argument('--issues', help='create an issue in this repository for each finding that has none, and link them')
     a.add_argument('files', nargs='+')
     a = a.parse_args()
 
@@ -273,11 +284,15 @@ def main():
         d = f.get('default')
         fields[(f['resource'], f['field'])] = {'flags': f['flags'], 'default': d}
     accepted = [dict(x, regex=re.compile('^(?:' + x['fields'] + ')$')) for x in json.load(open(a.accepted))]
+    for x in accepted:
+        if x.get('why') not in (EXPECTED, KNOWN) or (x['why'] == KNOWN) != ('issue' in x) or not x.get('reason'):
+            raise SystemExit(f'{a.accepted}: each rule needs a reason and "why": "{EXPECTED}", or "{KNOWN}" with the URL of an "issue": {x["fields"]}')
 
     def rule_for(kind, resource, field, action, origin):
         for x in accepted:
             if kind in x['kinds'] and x['regex'].match(f'{resource}.{field}') and re.fullmatch(x.get('actions', '.*'), action) and re.fullmatch(x.get('origins', '.*'), origin or ''):
-                return x['reason']
+                x['used'] = True
+                return x['reason'] if x['why'] == EXPECTED else f"[{KNOWN.capitalize()}]({x['issue']}): {x['reason']}"
         return None
 
     found, known = {}, {}  # (kind, resource, field) -> issue
@@ -315,7 +330,9 @@ def main():
             'kind': kind, 'resource': resource, 'field': field, 'bases': sorted(i['bases']), 'example': i['example'], 'reason': i['reason'],
             'actions': [x if not y else f'{x}:{y}' for x, y in i['actions']]} for (kind, resource, field), i in source.items()}
     results, known = tidy_issues(found), tidy_issues(known)
-    missing = {k: errors.get(k, '') for k in fields if k not in checked and 'W' not in fields[k]['flags']}
+    # the version of a write-only field is checked together with it
+    checked |= {k for k in fields if k[1].endswith('_wo_version') and (k[0], k[1][:-len('_version')]) in checked}
+    missing = {k: rule_for('not-checked', *k, '', '') or errors.get(k, '') for k in fields if k not in checked and 'W' not in fields[k]['flags']}
     old = {}
     if a.previous:
         try:
@@ -345,10 +362,49 @@ def main():
         missed[k] = 0
     json.dump({'missed': missed, 'issues': results, 'accepted': known, 'checked': sorted('.'.join(k) for k in checked),
                'not_checked': {'.'.join(k): v for k, v in missing.items()}}, open(a.results, 'w'), indent=1, sort_keys=True)
-    open(a.summary, 'w').write(summary(a, fields, results, known, missing, checked, steps, (new, gone) if old else None))
+    for x in accepted:
+        if 'used' not in x:
+            print(f"accepted.json: this rule doesn't match anything any more: {x['fields']} ({', '.join(x['kinds'])})")
+    links, problem = {}, ''
+    if a.issues:
+        import issues as github
+        try:
+            links = github.link(a.issues, {k: i for k, i in results.items() if i['kind'] not in MINOR}, lambda kind: KINDS[kind][0], lambda group: issue_text(a, group))
+        except RuntimeError as e:
+            problem = str(e)
+            print(f'::warning::No issues were created: {problem}')
+    open(a.summary, 'w').write(summary(a, fields, results, known, missing, checked, steps, (new, gone) if old else None, links, problem))
 
 
-def summary(a, fields, results, known, missing, checked, steps, changes):
+def table(kind, items, links=None):
+    """One row for each field, because the same field often has the same issue in several resources."""
+    out = ['| Field | Resource | When | Example |' + (' Issue |' if links else ''), '|---|---|---|---|' + ('---|' if links else '')]
+    rows = collections.defaultdict(list)
+    for i in items:
+        rows[i['field']].append(i)
+    for field, items in sorted(rows.items(), key=lambda x: (-len(x[1]), min(i['resource'] for i in x[1]), x[0])):
+        text = when({'kind': kind, 'actions': list(dict.fromkeys(a for i in items for a in i['actions'])), 'bases': sorted({b for i in items for b in i['bases']})})
+        names = ', '.join(sorted(i['resource'][len('keycloak_'):] for i in items))
+        best = min((i['example'] for i in items), key=lambda e: clarity(e, kind))
+        row = f"| {'several' if field == '*' else '`' + field + '`'} | {f'**{len(items)} resources:** ' if len(items) > 1 else ''}{names} | {text} | {example(best, kind)} |"
+        if links:
+            row += f" {issue_links((f'{kind} {i["resource"]}.{field}' for i in items), links)} |"
+        out.append(row)
+    return out
+
+
+def issue_links(keys, links):
+    found = {links[k]['number']: links[k] for k in keys if k in links}
+    return ', '.join(f"[#{n}]({i['url']}){'' if i['state'] == 'open' else ' (closed)'}" for n, i in sorted(found.items()))
+
+
+def issue_text(a, group):
+    items = list(group.values())
+    kind = items[0]['kind']
+    return '\n'.join([KINDS[kind][1], ''] + table(kind, items) + ['', 'Examples are written as `old value` → `configured value`.', '', f'Found by the field check. {a.about}'.strip()])
+
+
+def summary(a, fields, results, known, missing, checked, steps, changes, links, problem):
     main_ones = {k: i for k, i in results.items() if i['kind'] not in MINOR}
     where = {(i['resource'], i['field']) for i in main_ones.values()}
     n_fields = sum('W' not in f['flags'] for f in fields.values())
@@ -357,6 +413,11 @@ def summary(a, fields, results, known, missing, checked, steps, changes):
         out += [a.about, '']
     out += [f"**{count(len(where), 'field')} of {count(len({r for r, _ in where}), 'resource')} {'has' if len(where) == 1 else 'have'} issues.** "
             f'{len([k for k in checked if k in fields and 'W' not in fields[k]['flags']]):,} of {n_fields:,} fields were checked with {steps:,} changes on a real Keycloak.', '']
+    if problem:
+        out += [f'No issues were created: {problem}', '']
+    created = {i['number']: i for i in links.values() if i.get('new')}
+    if created:
+        out += [f'**{count(len(created), "new issue")}:** ' + ', '.join(f"[#{n}]({i['url']})" for n, i in sorted(created.items())), '']
     if changes:
         if any(changes):
             out += ['## Since the last run', '']
@@ -365,7 +426,7 @@ def summary(a, fields, results, known, missing, checked, steps, changes):
                 for k in keys:
                     kind, name = k.split(' ', 1)
                     resource, field = name.split('.', 1)
-                    rows[(resource, kind)].append('`' + field + '`' if field != '*' else 'several fields')
+                    rows[(resource, kind)].append(('`' + field + '`' if field != '*' else 'several fields') + (f' ({issue_links([k], links)})' if k in links else ''))
                 if rows:
                     out += [f'**{title}:**', ''] + [f"- **{KINDS[kind][0]}:** {resource}, {', '.join(sorted(names))}" for (resource, kind), names in sorted(rows.items())] + ['']
         else:
@@ -384,27 +445,22 @@ def summary(a, fields, results, known, missing, checked, steps, changes):
         out += [f'| [{KINDS[k][0]}](#user-content-{k}) | {len(groups[k])} | {KINDS[k][1]} |' for k in minor]
     out += ['', '## Fields', '', 'Examples are written as `old value` → `configured value`. `<name>`, `<id>`, `<key>` and so on stand for random values, with a number if there are several.', '']
     for k in order:
-        table = ['| Field | Resource | When | Example |', '|---|---|---|---|']
-        rows = collections.defaultdict(list)  # the same field often has the same issue in several resources
-        for i in groups[k]:
-            rows[i['field']].append(i)
-        for field, items in sorted(rows.items(), key=lambda x: (-len(x[1]), min(i['resource'] for i in x[1]), x[0])):
-            text = when({'kind': k, 'actions': list(dict.fromkeys(a for i in items for a in i['actions'])), 'bases': sorted({b for i in items for b in i['bases']})})
-            names = ', '.join(sorted(i['resource'][len('keycloak_'):] for i in items))
-            best = min((i['example'] for i in items), key=lambda e: clarity(e, k))
-            table.append(f"| {'several' if field == '*' else '`' + field + '`'} | {f'**{len(items)} resources:** ' if len(items) > 1 else ''}{names} | {text} | {example(best, k)} |")
+        rows = table(k, groups[k], links if k not in MINOR else None)
         head = f'<a id="{k}"></a>\n\n### {KINDS[k][0]} ({len(groups[k])})\n\n'
         if k in MINOR or len(groups[k]) > 60:
-            out += [head + '<details><summary>Show the fields</summary>', ''] + table + ['', '</details>', '']
+            out += [head + '<details><summary>Show the fields</summary>', ''] + rows + ['', '</details>', '']
         else:
-            out += [head + '\n'.join(table), '']
+            out += [head + '\n'.join(rows), '']
     if known:
-        reasons = collections.defaultdict(list)
-        for i in known.values():
-            reasons[i['reason']].append(f"{i['resource']}.{i['field']}")
-        out += [f'<details><summary>Looked at before, and no issue: {count(len({x for l in reasons.values() for x in l}), 'field')}</summary>', '', '| Reason | Fields |', '|---|---|']
-        out += [f"| {r} | {', '.join('`' + x + '`' for x in sorted(set(l)))} |" for r, l in sorted(reasons.items(), key=lambda x: -len(x[1]))]
-        out += ['', '</details>', '']
+        for title, bug in (('Known bugs that are hidden above', True), ('Expected behavior', False)):
+            reasons = collections.defaultdict(list)
+            for i in known.values():
+                if i['reason'].startswith(f'[{KNOWN.capitalize()}]') == bug:
+                    reasons[i['reason']].append(f"{i['resource']}.{i['field']}")
+            if reasons:
+                out += [f'<details><summary>{title}: {count(len({x for l in reasons.values() for x in l}), 'field')}</summary>', '', '| Reason | Fields |', '|---|---|']
+                out += [f"| {r} | {', '.join('`' + x + '`' for x in sorted(set(l)))} |" for r, l in sorted(reasons.items(), key=lambda x: -len(x[1]))]
+                out += ['', '</details>', '']
     if missing:
         out += [f'<details><summary>Not checked: {count(len(missing), 'field')}</summary>', '', '| Field | Reason |', '|---|---|']
         out += [f"| `{r}.{f}` | {readable(e, length=200)[0].replace('|', chr(92) + '|') or 'No test creates an object with this field'} |" for (r, f), e in sorted(missing.items())]

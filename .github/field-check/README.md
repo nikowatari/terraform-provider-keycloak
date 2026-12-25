@@ -26,11 +26,11 @@ The summary starts with what is new or gone. An issue is new if none of the last
 - **Create the object with almost all settings at once.**
 - **Import an object with almost no settings in the configuration, and change it.** The other settings in Keycloak have to stay.
 - **Change an object that another one refers to**, if a value of the other one depends on it. For example, the path of a group contains the name of its parent.
-- **Check a few objects with certain settings**, for bugs that only happen with them. They are listed in `fcExtraFields`.
+- **Set each field on an object that has almost no other settings, and then change something else.** That has to work as well.
 
 ## What it can't find
 
-- **Bugs that need a certain combination of settings**, if it is neither the one of a test, nor "almost none" or "almost all". If such a bug is known, an object for it can be added to `objects_test.go`, with a name that starts with `TestAccFieldCheckExtra`.
+- **Bugs that need a certain combination of settings**, if it is neither the one of a test, nor "almost none" or "almost all".
 - **A wrong default**, or a value that Keycloak stores but doesn't use.
 - **Most bugs with several objects**, such as steps that get lost when their flow is replaced. The cause, that the flow is replaced in every apply, is found.
 - **Problems of other Keycloak versions.** It runs with one version. Another one can be selected when the workflow is started by hand.
@@ -44,7 +44,8 @@ The summary starts with what is new or gone. An issue is new if none of the last
 | `check_test.go` | The changes |
 | `references_test.go` | The changes of objects that others refer to |
 | `values_test.go` | Helpers for values and schemas |
-| `objects_test.go` | More objects, for fields and references that no acceptance test covers |
+| `acceptance/` | Acceptance tests that the provider doesn't have yet, see below |
+| `issues.py` | Creates an issue for findings that don't have one yet, see below |
 | `select.py` | Distributes the work over the shards |
 | `report.py` | Decides what is an issue, and writes the summary |
 | `accepted.json` | Findings that were looked at and are no issue, with the reason |
@@ -52,9 +53,26 @@ The summary starts with what is new or gone. An issue is new if none of the last
 
 The files `*_test.go` are copied into the `provider` package before the tests are compiled. They aren't part of the normal tests.
 
+## Acceptance tests
+
+The check can only change objects that an acceptance test creates. If no test covers a field, or a reference to another object, the right fix is an acceptance test for it. The folder `acceptance` has the ones that the provider doesn't have yet. They are normal tests that don't know anything about the check, and pass without it. They can be moved to the `provider` folder of the provider as they are. If it has a file with the same name, that one is used.
+
+## Issues
+
+Set `CREATE_ISSUES` to `true` at the top of [the workflow](../workflows/field-check.yml), and allow issues in the settings of the repository. Then the nightly run creates an issue for every finding that has none, and the summary links them.
+
+- Findings of the same kind that share a field or a resource go into the same issue, because they usually have the same cause.
+- Each issue contains a hidden list of its findings. A finding that is in the list of any issue with the label `field-check`, open or closed, doesn't get another one. So the title and the text can be changed, but not the hidden list.
+- The less important kinds of findings don't get issues, and neither do runs for another branch or repository.
+
 ## If a finding is no issue
 
-Add it to `accepted.json`. `fields` is a regular expression for `<resource>.<field>`, and `kinds` are the names in `KINDS` of `report.py`. With `actions`, the rule only covers some of the changes, such as `clear|create-empty`. With `origins`, it only covers values that come from there, such as `other test`. It is then listed at the end of the summary with its reason.
+Add it to `accepted.json`. Every rule there says why the finding is hidden:
+
+- `"why": "expected behavior"`: the provider does the right thing. `reason` explains why.
+- `"why": "known bug"`: only if there's a good reason to hide a bug from the summary. The rule also needs the URL of its `issue`. Delete it when the bug is fixed.
+
+`fields` is a regular expression for `<resource>.<field>`, and `kinds` are the names in `KINDS` of `report.py`. With `actions`, the rule only covers some of the changes, such as `clear|create-empty`. With `origins`, it only covers values that come from there, such as `other test`. It is then listed at the end of the summary with its reason. Rules that don't match anything any more are named in the log of the report.
 
 ## Check another branch
 

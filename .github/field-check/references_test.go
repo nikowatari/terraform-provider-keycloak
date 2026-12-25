@@ -26,7 +26,7 @@ func fcCheckReferences(objects []*fcKnown) {
 			continue
 		}
 		for _, y := range objects {
-			if x == y || !slices.Contains(fcStrings(x.config), fcID(y.cur.state)) {
+			if x == y || !slices.Contains(fcStrings(x.config), fcAttribute(y.cur.state, "id")) {
 				continue
 			}
 			for _, l := range fcLeaves(y.res, y.ty) {
@@ -41,13 +41,6 @@ func fcCheckReferences(objects []*fcKnown) {
 			}
 		}
 	}
-}
-
-func fcID(state cty.Value) string {
-	if v := state.GetAttr("id"); v.IsKnown() && !v.IsNull() {
-		return v.AsString()
-	}
-	return ""
 }
 
 // computedFrom returns the fields that contain a text that isn't in the configuration of the object.
@@ -115,4 +108,65 @@ func (x *fcKnown) changeReferenced(y *fcKnown, l fcLeaf, fields []string) {
 		fcEmit(fcStep{Resource: x.typ, Field: k, Test: x.test, Base: "test", Action: "reference", Key: y.typ + "." + l.path, Origin: "object",
 			Before: fcTextAt(y.config, l.path), Config: fcTextAt(changed, l.path), Plan: fcTextAt(first.state, k), After: fcTextAt(o.state, k)})
 	}
+}
+
+// fcOtherReferences returns values that refer to other existing objects than v: if v is the ID of a client, the IDs of the other clients.
+func fcOtherReferences(known []*fcKnown, v cty.Value) []cty.Value {
+	if !v.IsWhollyKnown() || v.IsNull() {
+		return nil
+	}
+	other := func(text string) []cty.Value {
+		var out []cty.Value
+		for _, y := range known {
+			if y.typ == "keycloak_realm" {
+				continue // everything else that the object refers to is in the same realm
+			}
+			for _, k := range fcReferenceFields {
+				if fcAttribute(y.cur.state, k) != text {
+					continue
+				}
+				for _, z := range known {
+					if o := fcAttribute(z.cur.state, k); z.typ == y.typ && o != "" && o != text {
+						out = append(out, cty.StringVal(o))
+					}
+				}
+				if len(out) > 0 {
+					return out
+				}
+			}
+		}
+		return nil
+	}
+	if v.Type() == cty.String {
+		return other(v.AsString())
+	}
+	if !fcIsList(v.Type()) || v.Type().ElementType() != cty.String {
+		return nil
+	}
+	now := fcStrings(v)
+	for _, text := range now {
+		var elements []cty.Value
+		for _, o := range other(text) {
+			if !slices.Contains(now, o.AsString()) {
+				elements = append(elements, o)
+			}
+		}
+		if len(elements) > 0 {
+			return []cty.Value{fcList(v.Type(), elements)}
+		}
+	}
+	return nil
+}
+
+// fcReferenceFields are the fields that other resources can refer to.
+var fcReferenceFields = []string{"id", "resource_server_id", "alias", "name", "client_id", "path", "username", "service_account_user_id"}
+
+func fcAttribute(state cty.Value, k string) string {
+	if state.IsNull() || !state.Type().HasAttribute(k) {
+		return ""
+	}
+	if v := state.GetAttr(k); v.Type() == cty.String && v.IsKnown() && !v.IsNull() {
+		return v.AsString()
+	}
+	return ""
 }

@@ -1,5 +1,22 @@
 [
   {
+    "why": "expected behavior",
+    "kinds": [
+      "not-checked"
+    ],
+    "fields": "keycloak_group_permissions\\.organization_id",
+    "reason": "The old permissions don't support groups of organizations. The field only exists to say so."
+  },
+  {
+    "why": "expected behavior",
+    "kinds": [
+      "fixed-value"
+    ],
+    "fields": "keycloak_organization\\.alias",
+    "reason": "The documentation says that the alias can't be changed. A replacement would delete the organization with its members."
+  },
+  {
+    "why": "expected behavior",
     "kinds": [
       "ignored",
       "ignored-late",
@@ -8,18 +25,20 @@
     ],
     "fields": "keycloak_\\w+_identity_provider\\.alias|keycloak_organization\\.alias",
     "actions": "clear|clear-late|create-empty",
-    "reason": "An alias can't be empty. Keycloak or the provider uses the default."
+    "reason": "An alias can't be empty, so an empty text counts as not set."
   },
   {
+    "why": "expected behavior",
     "kinds": [
       "ignored",
       "ignored-late"
     ],
-    "fields": "keycloak_(authentication_bindings|realm)\\.\\w+_flow",
+    "fields": "keycloak_(authentication_bindings|realm)\\.(?!access_token_lifespan)\\w+_flow",
     "actions": "clear|clear-late|create-empty",
-    "reason": "Keycloak doesn't allow an empty flow."
+    "reason": "Keycloak needs a flow here, so an empty text counts as not set."
   },
   {
+    "why": "expected behavior",
     "kinds": [
       "ignored",
       "ignored-late",
@@ -27,9 +46,10 @@
     ],
     "fields": "keycloak_realm\\.\\w*(lifespan\\w*|timeout\\w*|max_lifespan\\w*)",
     "actions": "clear|clear-late|create-empty",
-    "reason": "An empty duration has no meaning for a realm."
+    "reason": "A realm always has a duration, so an empty text counts as not set."
   },
   {
+    "why": "expected behavior",
     "kinds": [
       "ignored",
       "ignored-late",
@@ -38,9 +58,10 @@
     ],
     "fields": "keycloak_openid_client\\.client_secret",
     "actions": "clear|clear-late|create-empty|import-empty",
-    "reason": "A secret can't be empty. Keycloak generates one."
+    "reason": "A secret can't be empty, so an empty text counts as not set."
   },
   {
+    "why": "expected behavior",
     "kinds": [
       "not-written",
       "ignored",
@@ -53,6 +74,7 @@
     "reason": "The documentation says that it is only used when the user is created."
   },
   {
+    "why": "expected behavior",
     "kinds": [
       "not-written",
       "ignored",
@@ -61,9 +83,10 @@
     ],
     "fields": "keycloak_user\\.(attributes|federated_identity.*)|keycloak_(user|group)_roles\\.role_ids|keycloak_openid_client_role_policy\\.role(\\.id)?",
     "origins": "other test",
-    "reason": "The value comes from another test, and refers to something that doesn't exist here."
+    "reason": "The value comes from another test, and doesn't fit here, for example because the user profile doesn't have the attribute."
   },
   {
+    "why": "expected behavior",
     "kinds": [
       "server-error",
       "rejected",
@@ -73,11 +96,12 @@
       "import-ignored",
       "every-plan"
     ],
-    "fields": ".*[._](id|identity_provider_alias)",
+    "fields": "(?!keycloak_openid_client\\.authentication_flow_binding_overrides).*[._](id|identity_provider_alias)",
     "actions": "clear|clear-late|create-empty|create-late|import-empty",
     "reason": "An ID can't be empty."
   },
   {
+    "why": "expected behavior",
     "kinds": [
       "not-read"
     ],
@@ -85,6 +109,7 @@
     "reason": "Keycloak doesn't return secrets."
   },
   {
+    "why": "expected behavior",
     "kinds": [
       "not-read"
     ],
@@ -92,14 +117,7 @@
     "reason": "A setting of the provider that Keycloak doesn't know."
   },
   {
-    "kinds": [
-      "ignored",
-      "ignored-late"
-    ],
-    "fields": "keycloak_realm\\.default_(default|optional)_client_scopes|keycloak_workflow\\.step\\.priority",
-    "reason": "Deprecated, without any effect."
-  },
-  {
+    "why": "expected behavior",
     "kinds": [
       "not-written",
       "ignored",
@@ -109,6 +127,7 @@
     "reason": "Keycloak returns the path of the group with the configured ID."
   },
   {
+    "why": "expected behavior",
     "kinds": [
       "ignored",
       "ignored-late",
@@ -116,9 +135,10 @@
     ],
     "fields": "keycloak_ldap_group_mapper\\.groups_path|keycloak_kubernetes_identity_provider\\.issuer|keycloak_realm\\.(oauth2_device_polling_interval|security_defenses\\.brute_force_detection\\.brute_force_strategy)",
     "actions": "clear|clear-late|create-empty",
-    "reason": "An empty value has no meaning here. Keycloak uses its default."
+    "reason": "An empty value isn't valid here, and Keycloak uses its default."
   },
   {
+    "why": "expected behavior",
     "kinds": [
       "rejected"
     ],
@@ -126,6 +146,7 @@
     "reason": "Another setting needs this field, and Keycloak says so in its message."
   },
   {
+    "why": "expected behavior",
     "kinds": [
       "not-written"
     ],
@@ -133,6 +154,7 @@
     "reason": "Two validators with the same name become one."
   },
   {
+    "why": "expected behavior",
     "kinds": [
       "not-written"
     ],
@@ -141,6 +163,7 @@
     "reason": "Keycloak only stores the settings that belong to the type of the object."
   },
   {
+    "why": "expected behavior",
     "kinds": [
       "other-changed"
     ],

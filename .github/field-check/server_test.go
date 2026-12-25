@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -99,16 +100,21 @@ func (s *fcServer) ApplyResourceChange(ctx context.Context, req *tfprotov5.Apply
 	created := fcDecode(req.PriorState, ty).IsNull()
 	if fcMode == "record" {
 		s.record(req.TypeName, created, config, ty)
+		if created {
+			s.mu.Lock()
+			s.know(req.TypeName, config, fcObject{state, resp.Private})
+			s.mu.Unlock()
+		}
 	} else if created {
 		s.mu.Lock()
 		s.siblings[req.TypeName] = append(s.siblings[req.TypeName], config)
 		siblings := append([]cty.Value{}, s.siblings[req.TypeName]...)
+		known := append([]*fcKnown{}, s.objects...)
 		s.mu.Unlock()
 		defer func() {
-			t := &fcTarget{s: s.ProviderServer, typ: req.TypeName, res: res, ty: ty, test: s.test}
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			s.objects = append(s.objects, &fcKnown{t, config, fcObject{fcDecode(resp.NewState, ty), resp.Private}})
+			s.know(req.TypeName, config, fcObject{fcDecode(resp.NewState, ty), resp.Private})
 			// nothing else is going on once all objects exist
 			if len(s.objects) == fcCreated()[fmt.Sprint(s.test, "/", s.run)] {
 				fcCheckReferences(s.objects)
@@ -118,12 +124,18 @@ func (s *fcServer) ApplyResourceChange(ctx context.Context, req *tfprotov5.Apply
 		if n := fcLoadCorpus(req.TypeName, ty).created[fmt.Sprint(s.test, "/", s.run)]; len(siblings) < n {
 			return resp, err
 		}
-		o := &fcTarget{s: s.ProviderServer, typ: req.TypeName, res: res, ty: ty, test: s.test, siblings: siblings}
+		o := &fcTarget{s: s.ProviderServer, typ: req.TypeName, res: res, ty: ty, test: s.test, siblings: siblings, known: known}
 		if cur, ok := fcCheckObject(o, config, fcObject{state, resp.Private}); ok {
 			resp.NewState, resp.Private = fcEncode(cur.state, ty), cur.private
 		}
 	}
 	return resp, err
+}
+
+func (s *fcServer) know(typ string, config cty.Value, o fcObject) {
+	res := testAccProvider.ResourcesMap[typ]
+	t := &fcTarget{s: s.ProviderServer, typ: typ, res: res, ty: res.CoreConfigSchema().ImpliedType(), test: s.test}
+	s.objects = append(s.objects, &fcKnown{t, config, o})
 }
 
 // fcEntry is one line of the corpus.
@@ -132,12 +144,14 @@ type fcEntry struct {
 	Run     int             `json:"run"`
 	Created bool            `json:"created"`
 	Config  json.RawMessage `json:"config"`
-	Set     []string        `json:"set"` // the fields that have a value
+	Set     []string        `json:"set"`     // the fields that have a value
+	Changes []string        `json:"changes"` // the fields for which the test also has another valid value
 }
 
 var (
 	fcFileMu   sync.Mutex
 	fcRecorded = map[string]bool{}
+	fcBefore   = map[string][]cty.Value{} // the configurations that a test used until now, by test and resource
 )
 
 func (s *fcServer) record(typ string, created bool, config cty.Value, ty cty.Type) {
@@ -146,17 +160,24 @@ func (s *fcServer) record(typ string, created bool, config cty.Value, ty cty.Typ
 		return
 	}
 	e := fcEntry{Test: s.test, Run: s.run, Created: created, Config: b}
+	s.mu.Lock()
+	known := append([]*fcKnown{}, s.objects...)
+	s.mu.Unlock()
+	fcFileMu.Lock()
+	defer fcFileMu.Unlock()
+	before := fcBefore[s.test+" "+typ]
+	fcBefore[s.test+" "+typ] = append(before, config)
 	for _, l := range fcLeaves(testAccProvider.ResourcesMap[typ], ty) {
-		for _, v := range fcGet(config, l.path) {
-			if !fcEmpty(v) {
-				e.Set = append(e.Set, l.path)
-				break
-			}
+		v := fcFirst(config, l.path)
+		if fcEmpty(v) {
+			continue
+		}
+		e.Set = append(e.Set, l.path)
+		if len(fcOtherReferences(known, v)) > 0 || slices.ContainsFunc(before, func(c cty.Value) bool { o := fcFirst(c, l.path); return !fcEmpty(o) && !fcSame(o, v) }) {
+			e.Changes = append(e.Changes, l.path)
 		}
 	}
 	key := fmt.Sprintf("%s %s %d %t %x", typ, s.test, s.run, created, sha1.Sum(b))
-	fcFileMu.Lock()
-	defer fcFileMu.Unlock()
 	if !fcRecorded[key] {
 		fcRecorded[key] = true
 		fcAppend(filepath.Join(os.Getenv("FIELD_CHECK_CORPUS"), typ+".jsonl"), e)
@@ -181,9 +202,10 @@ func fcAppend(file string, v interface{}) {
 // fcCorpus has all recorded configurations of a resource.
 type fcCorpus struct {
 	configs []cty.Value
+	tests   []string        // the test of each configuration
 	created map[string]int  // number of created objects, by test and run
 	set     map[string]bool // fields that have a value in a created object
-	pairs   map[string]bool // fields that have a value in several objects of the same run, such as references to two other objects
+	changes map[string]bool // fields for which a test has two valid values, such as references to two other objects
 }
 
 var fcCorpora sync.Map
@@ -192,10 +214,9 @@ func fcLoadCorpus(typ string, ty cty.Type) *fcCorpus {
 	if c, ok := fcCorpora.Load(typ); ok {
 		return c.(*fcCorpus)
 	}
-	c := &fcCorpus{created: map[string]int{}, set: map[string]bool{}, pairs: map[string]bool{}}
+	c := &fcCorpus{created: map[string]int{}, set: map[string]bool{}, changes: map[string]bool{}}
 	if f, err := os.Open(filepath.Join(os.Getenv("FIELD_CHECK_CORPUS"), typ+".jsonl")); err == nil {
 		defer f.Close()
-		seen := map[string]bool{}
 		var entries []fcEntry
 		lines := bufio.NewScanner(f)
 		lines.Buffer(nil, 1<<24)
@@ -213,17 +234,16 @@ func fcLoadCorpus(typ string, ty cty.Type) *fcCorpus {
 		for _, e := range entries {
 			if v, err := ctyjson.Unmarshal(e.Config, ty); err == nil {
 				c.configs = append(c.configs, v)
+				c.tests = append(c.tests, e.Test)
 			}
 			if e.Created {
 				c.created[fmt.Sprint(e.Test, "/", e.Run)]++
 				for _, path := range e.Set {
 					c.set[path] = true
-					if k := fmt.Sprint(e.Test, "/", e.Run, " ", path); seen[k] {
-						c.pairs[path] = true
-					} else {
-						seen[k] = true
-					}
 				}
+			}
+			for _, path := range e.Changes {
+				c.changes[path] = true
 			}
 		}
 	}

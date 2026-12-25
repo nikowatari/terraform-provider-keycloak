@@ -34,16 +34,15 @@ def check(corpus, fields, shard, count, other=''):
     for file in glob.glob(os.path.join(corpus, '*.jsonl')):
         resource = os.path.basename(file)[:-len('.jsonl')]
         sets = collections.defaultdict(set)
-        runs = collections.defaultdict(set)
         for line in open(file):
             e = json.loads(line)
             if e['created']:
-                for path in e['set'] or []:
-                    # a field that is set in two objects of a test counts twice, because it can refer to two other objects there
-                    if path in runs[(e['test'], e['run'])]:
-                        sets[e['test']].add('pair ' + path)
-                    runs[(e['test'], e['run'])].add(path)
-                    sets[e['test']].add(path)
+                sets[e['test']] |= set(e['set'] or [])
+        for line in open(file):
+            e = json.loads(line)
+            if e['test'] in sets:
+                # a field counts twice if the test also has another valid value for it, for example a second object that it can refer to
+                sets[e['test']] |= {'change ' + path for path in e['changes'] or [] if path in sets[e['test']]}
         if not sets or resource not in leaves or (other and os.path.exists(os.path.join(other, os.path.basename(file)))):
             continue
         tests[resource] = sets
@@ -61,8 +60,8 @@ def check(corpus, fields, shard, count, other=''):
     mine = bins[int(shard) - 1][1]
     for _, resource, part, parts in mine:
         paths = set(leaves[resource][part::parts])
-        paths |= {'pair ' + x for x in paths}
-        left = {t: s & paths for t, s in tests[resource].items() if not t.startswith('TestAccFieldCheckExtra')}
+        paths |= {'change ' + x for x in paths}
+        left = {t: s & paths for t, s in tests[resource].items()}
         covered, picked = set(), []
         while left and len(picked) < 10:
             t = max(sorted(left), key=lambda t: (len(left[t] - covered), len(tests[resource][t])))
@@ -70,11 +69,8 @@ def check(corpus, fields, shard, count, other=''):
                 break
             covered |= left.pop(t)
             picked.append(t)
-        # objects for bugs that need certain settings
         chosen |= set(picked)
-        if part == 0 and resource != 'keycloak_realm':
-            chosen |= {t for t in tests[resource] if t.startswith('TestAccFieldCheckExtra')}
-        plan[resource] = {f: next((t for t in picked if prefix + f in tests[resource][t]), None) for prefix in ('', 'pair ') for f in leaves[resource]
+        plan[resource] = {f: next((t for t in picked if prefix + f in tests[resource][t]), None) for prefix in ('', 'change ') for f in leaves[resource]
                           if any(prefix + f in tests[resource][t] for t in picked)}
         for f in leaves[resource]:
             plan[resource].setdefault(f, picked[0])

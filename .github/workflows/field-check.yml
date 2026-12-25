@@ -26,6 +26,8 @@ permissions:
   actions: read # to download the results of the last run
 
 env:
+  # true: create an issue in this repository for every finding that doesn't have one yet, and link them in the summary
+  CREATE_ISSUES: false
   REPOSITORY: ${{ inputs.repository || 'keycloak/terraform-provider-keycloak' }}
   REF: ${{ inputs.ref || 'main' }}
   KEYCLOAK_VERSION: ${{ inputs.keycloak-version || '26.8.4' }}
@@ -61,6 +63,8 @@ jobs:
         run: |
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           for f in ../.github/field-check/*_test.go; do cp "$f" "provider/zz_field_check_$(basename "$f")"; done
+          # tests that the provider has by now aren't overwritten
+          cp --update=none ../.github/field-check/acceptance/*_test.go provider/
           CGO_ENABLED=0 go test -c -o provider.test ./provider &
           make user-federation-example authz-policy-example
           wait -n && test -x provider.test
@@ -170,6 +174,10 @@ jobs:
 
   report:
     needs: [build, check]
+    permissions:
+      contents: read
+      actions: read
+      issues: write # only used with CREATE_ISSUES
     if: ${{ !cancelled() && needs.check.result != 'skipped' }}
     runs-on: ubuntu-24.04
     steps:
@@ -195,10 +203,12 @@ jobs:
           cat steps/*/fields.jsonl | sort -u > fields.jsonl
           python3 .github/field-check/report.py --fields fields.jsonl --accepted .github/field-check/accepted.json \
             --previous previous/results.json --results results.json --summary field-check.md \
-            --title "Field check of the Keycloak provider" --about "$about" steps/*/steps.jsonl
+            --title "Field check of the Keycloak provider" --about "$about" ${ISSUES:+--issues "$ISSUES"} steps/*/steps.jsonl
           cat field-check.md >> "$GITHUB_STEP_SUMMARY"
         env:
           COMMIT: ${{ needs.build.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+          ISSUES: ${{ env.CREATE_ISSUES == 'true' && env.REPOSITORY == 'keycloak/terraform-provider-keycloak' && env.REF == 'main' && github.repository || '' }}
       - name: Upload
         uses: actions/upload-artifact@v7
         with:

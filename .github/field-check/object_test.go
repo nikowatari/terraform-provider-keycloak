@@ -24,7 +24,8 @@ type fcTarget struct {
 	test string
 	// configurations of all objects of this resource that the test has created together with this one
 	siblings []cty.Value
-	created  []string // URLs of objects that were created here, and not deleted yet
+	known    []*fcKnown // all objects that existed in the test before this one
+	created  []string   // URLs of objects that were created here, and not deleted yet
 }
 
 type fcObject struct {
