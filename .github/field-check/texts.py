@@ -131,7 +131,7 @@ def expected(kind, resource, field, example):
         if example['action'] in ('remove', 'create-unset'):
             text = 'The apply succeeds, because {f} is optional. If Keycloak needs it, the plan fails with an error that says so.'
         elif example['action'] in ('change', 'change-late', 'add'):
-            text = 'The change works. If Keycloak can\'t change {f} of an existing {r}, Terraform replaces it.'
+            text = 'The change works. If Keycloak can\'t do it, the plan shows a replacement, or fails with an error that says what is wrong.'
         else:
             text = 'The apply succeeds. If the configuration isn\'t valid, the plan fails with an error that says what is wrong.'
     if kind in ('ignored', 'import-ignored') and example['action'] in EMPTY:
