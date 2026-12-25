@@ -55,7 +55,8 @@ def signature(i):
     else:
         change = 'late' if all(a.endswith('-late') or a == 'change-late-element' for a in actions) else 'empty'
     if i['kind'] == 'other-changed':
-        change = ' '.join(sorted({a.partition(':')[2] for a in i['actions']}))
+        changed = sorted({a.partition(':')[2] for a in i['actions']})
+        change = ' '.join(changed) if len(changed) < 4 else 'any'
     m = re.search(r'(\d{3}) [A-Z][A-Za-z ]+\. Response body: (.*)', i['example'].get('error') or '', re.S)
     return i['kind'], change, m.group(1) + re.sub(r'[0-9a-f-]{36}', '', m.group(2))[:150] if m else ''
 

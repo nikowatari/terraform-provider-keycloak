@@ -66,7 +66,7 @@ The check can only change objects that an acceptance test creates. If no test co
 
 The check talks to the provider directly, without Terraform. Before a finding becomes an issue, `reproduce.py` makes a complete Terraform configuration for it and runs it, like a reader of the issue would do: apply, change something, apply again, and plan. It uses the values that the check has used. Only IDs are replaced by references to the other resources of the example, because Keycloak creates new ones every time.
 
-Each finding has a few candidates, the simplest one first. If none of them shows the problem, there is no issue. The examples run on a normal Keycloak if possible, and otherwise with the preview features or the old permissions. The issue says which features it needs.
+Each finding has a few candidates, the simplest one first. If one shows the problem, all settings that don't matter for it are removed. If none does, there is no issue. The examples run on a normal Keycloak if possible, and otherwise with the preview features or the old permissions. The issue says which features it needs.
 
 ## Issues
 

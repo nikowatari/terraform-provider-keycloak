@@ -29,6 +29,7 @@ SPECIAL = {'keycloak_custom_user_federation', 'keycloak_generic_client_authoriza
            'keycloak_realm_keystore_java_keystore'}
 ID = re.compile(r'"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"')
 OWN = {'name', 'alias', 'client_id', 'username', 'realm'}  # an equal value isn't a reference in these fields
+SETS = {'authentication_flow_binding_overrides'}  # blocks that have no order
 ORDER = ['realm_id', 'realm', 'resource_server_id', 'organization_id', 'client_scope_id', 'client_id', 'alias', 'name', 'username']
 SECRET = re.compile(r'(secret|password|private_key|credential)$')
 
@@ -186,7 +187,7 @@ class Example:
                 blocks += [f'\n{k} {{\n{self.body(x, False, me)}}}\n' for x in v]
             else:
                 out.append(f'{k} = {self.value(v, k, top, me)}\n')
-        return ''.join(out + blocks)
+        return ''.join(out) + ''.join(blocks) if out else ''.join(blocks).lstrip('\n')
 
     def render(self, config, changed=None, uses=None):
         """Return the whole configuration. changed is another object with a new value, uses is a field that something else uses."""
@@ -210,6 +211,8 @@ class Example:
         if uses:
             name, *rest = uses.split('.')
             expression = f'{self.type}.example.{name}' + ''.join(f'[0].{x}' for x in rest)
+            if name in SETS and rest:
+                expression = f'one({self.type}.example.{name}[*].{rest[0]})'
             if SECRET.search(uses):
                 expression = f'nonsensitive({expression})'
             out.append(f'\n# something else that uses the value\nresource "terraform_data" "uses" {{\ninput = {expression}\n}}\n')
@@ -374,7 +377,7 @@ def judge(kind, field, example, results):
         return {'output': removed, 'shown_by': 'apply'}
     value, old = at(state, field), at(last.get('before') or {}, field)
     if kind == 'ignore-changes':
-        if same(value, old):
+        if same(value, old) and (value == old or not field.endswith('_ordered')):
             raise CantShow('the value stays the same')
         return {'output': section(last['output'], address), 'value': value, 'old': old, 'shown_by': 'apply'}
     if kind == 'ignored':
@@ -460,6 +463,31 @@ def run_example(example, commands, kind, field, url, options):
     return {'action': step['action'], 'key': step.get('key'), 'field': step['field'], 'commands': done, **shown}
 
 
+def shorten(step, result, field, again):
+    """Remove the settings that don't matter. again(step) runs a shorter example, and returns None if it doesn't show the problem."""
+    was, now, takeover = (step.get(k) or {} for k in ('was', 'now', 'takeover'))
+    keep = {x.split('.')[0] for x in (field, step['field'], step.get('key') or '')} | set(step.get('required', ())) | {'import'}
+    if was and not takeover:
+        keep |= {k for k in {**was, **now} if was.get(k) != now.get(k)}
+    rest = sorted(k for k in {**was, **now, **takeover} if k not in keep)
+    if field == '*' or len(rest) < 3:
+        return result
+
+    def without(names):
+        return {**step, **{k: {n: v for n, v in step[k].items() if n not in names} for k in ('was', 'now', 'takeover') if step.get(k)}}
+    removed, todo, tries = set(), [rest], 0
+    while todo and tries < 12:
+        names = todo.pop(0)
+        tries += 1
+        shorter = again(without(removed | set(names)))
+        if shorter:
+            removed |= set(names)
+            result = shorter
+        elif len(names) > 1:
+            todo += [names[:len(names) // 2], names[len(names) // 2:]]
+    return result
+
+
 def reproduce(key, finding, servers, options):
     """Try the candidates of a finding until one shows the problem."""
     kind, name = key.split(' ', 1)
@@ -472,12 +500,20 @@ def reproduce(key, finding, servers, options):
         for everything in (False, True):
             again = False  # whether the same step can work with more objects
             for server in order:
+                def run(step, uses_first=True):
+                    return {**try_example(step, everything, kind, field, servers[server], options, uses_first), 'features': FEATURES[server]}
+
+                def again(step, uses_first=True):
+                    try:
+                        return run(step, uses_first)
+                    except (CantShow, subprocess.TimeoutExpired, ValueError, KeyError, IndexError, TypeError, AttributeError):
+                        return None
                 try:
-                    return {**try_example(step, everything, kind, field, servers[server], options), 'features': FEATURES[server]}
+                    return shorten(step, run(step), field, again)
                 except CantShow as e:
                     if kind == 'other-changed' and step.get('was') and 'earlier apply' in str(e) and 'terraform_data.uses' in str(e):
                         try:
-                            return {**try_example(step, everything, kind, field, servers[server], options, False), 'features': FEATURES[server]}
+                            return shorten(step, run(step, False), field, lambda x: again(x, False))
                         except CantShow as other:
                             e = other
                     reasons.append(f"{step['action']}{' (with all objects)' if everything else ''} on {server}: {e}")

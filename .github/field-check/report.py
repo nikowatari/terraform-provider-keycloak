@@ -181,6 +181,8 @@ def issues(s, default):
         out.append(('every-plan', None))
     for o in [] if imported else s.get('others') or []:
         name, change = o.split(': ', 1)
+        if action == 'update' and name.split('.')[0] == s.get('key'):
+            continue  # this is about the field that was changed, which is checked on its own
         planned, real = change.split(' -> ', 1)
         if not same(planned, real) and (not is_empty(planned) or action.startswith(('set', 'add', 'change', 'clear', 'remove'))):
             out.append(('other-changed', name))
@@ -300,13 +302,14 @@ def candidates(steps, configs, fields):
 
     def rank(x):
         action = x[1]['action']
-        return x[0], ('few', 'test', 'all').index(x[1]['base']), simple.index(action) if action in simple else len(simple), size(x[1])
+        return x[0] // 2, simple.index(action) if action in simple else len(simple), ('few', 'test', 'all').index(x[1]['base']), size(x[1])
     for _, s in sorted(steps, key=rank):
         if s['action'] in actions or not s.get('now'):
             continue
         actions.add(s['action'])
+        required = [f for (r, f), x in fields.items() if r == s['resource'] and 'R' in x['flags'] and '.' not in f]
         world = [{**o, 'config': without_empty_blocks(o['type'], o['config'])} for o in configs.get(s.get('world')) or []]
-        out.append({'world': world, **{k: s[k] for k in ('resource', 'field', 'action', 'key', 'config', 'error', 'ignored', 'changed', 'test', 'base') if s.get(k)},
+        out.append({'world': world, 'required': required, **{k: s[k] for k in ('resource', 'field', 'action', 'key', 'config', 'error', 'ignored', 'changed', 'test', 'base') if s.get(k)},
                     **{k: without_empty_blocks(s['resource'], configs.get(s.get(k))) for k in ('was', 'now', 'takeover')}})
     return out[:5]
 
@@ -378,6 +381,15 @@ def main():
     for key in [k for k in found if k[0] == 'ignored-late']:
         plain = {x for k in ('ignored', 'not-written', 'every-plan') for x, _ in found.get((k,) + key[1:], {'actions': {}})['actions']}
         if all(x.replace('-late', '') in plain for x, _ in found[key]['actions']):
+            del found[key]
+    # neither does a field that doesn't get its own value when the object is created
+    for key in [k for k in found if k[0] == 'other-changed' and all(x.startswith('create') for x, _ in found[k]['actions'])]:
+        if any((k,) + key[1:] in found for k in ('not-written', 'every-plan')):
+            del found[key]
+    # or an error for a change that works with a new object
+    for key in [k for k in found if k[0] == 'server-error' and ('refused',) + k[1:] in found]:
+        status = {(s.get('status'), s['action'].startswith('create')) for _, s in found[key]['steps']}
+        if status <= {(s.get('status'), False) for _, s in found[('refused',) + key[1:]]['steps']}:
             del found[key]
 
     if a.findings:
