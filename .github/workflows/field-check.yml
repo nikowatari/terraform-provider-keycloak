@@ -27,7 +27,7 @@ permissions:
 
 env:
   # true: keep an issue in this repository for every finding. They are created, reopened and closed, and linked in the summary
-  CREATE_ISSUES: false
+  CREATE_ISSUES: true
   REPOSITORY: ${{ inputs.repository || 'keycloak/terraform-provider-keycloak' }}
   REF: ${{ inputs.ref || 'main' }}
   TERRAFORM_VERSION: 1.15.8
