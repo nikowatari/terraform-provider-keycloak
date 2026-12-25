@@ -25,12 +25,14 @@ The summary starts with what is new or gone. An issue is new if none of the last
 - **Repeat the most important changes on an object that has almost no other settings.** There it also goes through all allowed values.
 - **Create the object with almost all settings at once.**
 - **Import an object with almost no settings in the configuration, and change it.** The other settings in Keycloak have to stay.
+- **Change an object that another one refers to**, if a value of the other one depends on it. For example, the path of a group contains the name of its parent.
+- **Check a few objects with certain settings**, for bugs that only happen with them. They are listed in `fcExtraFields`.
 
 ## What it can't find
 
-- **Bugs that need a certain combination of settings**, if it is neither the one of a test, nor "almost none" or "almost all".
+- **Bugs that need a certain combination of settings**, if it is neither the one of a test, nor "almost none" or "almost all". If such a bug is known, an object for it can be added to `objects_test.go`, with a name that starts with `TestAccFieldCheckExtra`.
 - **A wrong default**, or a value that Keycloak stores but doesn't use.
-- **Bugs with several objects**, such as steps that get lost when their flow is replaced. The cause, that the flow is replaced in every apply, is found.
+- **Most bugs with several objects**, such as steps that get lost when their flow is replaced. The cause, that the flow is replaced in every apply, is found.
 - **Problems of other Keycloak versions.** It runs with one version. Another one can be selected when the workflow is started by hand.
 
 ## Files
@@ -40,6 +42,7 @@ The summary starts with what is new or gone. An issue is new if none of the last
 | `server_test.go` | Hook into the provider, recording |
 | `object_test.go` | Validate, plan, apply and read one object, like Terraform does |
 | `check_test.go` | The changes |
+| `references_test.go` | The changes of objects that others refer to |
 | `values_test.go` | Helpers for values and schemas |
 | `objects_test.go` | More objects, for fields and references that no acceptance test covers |
 | `select.py` | Distributes the work over the shards |

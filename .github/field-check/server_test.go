@@ -60,6 +60,7 @@ type fcServer struct {
 	run      int // number of the Terraform run in this test
 	mu       sync.Mutex
 	siblings map[string][]cty.Value // configurations of all objects that were created in this run, by resource
+	objects  []*fcKnown             // all objects that were created in this run
 }
 
 var fcRuns = map[string]int{}
@@ -103,6 +104,16 @@ func (s *fcServer) ApplyResourceChange(ctx context.Context, req *tfprotov5.Apply
 		s.siblings[req.TypeName] = append(s.siblings[req.TypeName], config)
 		siblings := append([]cty.Value{}, s.siblings[req.TypeName]...)
 		s.mu.Unlock()
+		defer func() {
+			t := &fcTarget{s: s.ProviderServer, typ: req.TypeName, res: res, ty: ty, test: s.test}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.objects = append(s.objects, &fcKnown{t, config, fcObject{fcDecode(resp.NewState, ty), resp.Private}})
+			// nothing else is going on once all objects exist
+			if len(s.objects) == fcCreated()[fmt.Sprint(s.test, "/", s.run)] {
+				fcCheckReferences(s.objects)
+			}
+		}()
 		// if there are several objects, use the last one, so that there are other values for references
 		if n := fcLoadCorpus(req.TypeName, ty).created[fmt.Sprint(s.test, "/", s.run)]; len(siblings) < n {
 			return resp, err
@@ -219,6 +230,17 @@ func fcLoadCorpus(typ string, ty cty.Type) *fcCorpus {
 	fcCorpora.Store(typ, c)
 	return c
 }
+
+// fcCreated has the number of objects that each run of a test creates.
+var fcCreated = sync.OnceValue(func() map[string]int {
+	out := map[string]int{}
+	for typ, res := range testAccProvider.ResourcesMap {
+		for k, n := range fcLoadCorpus(typ, res.CoreConfigSchema().ImpliedType()).created {
+			out[k] += n
+		}
+	}
+	return out
+})
 
 // fcRequests collects the requests of one operation.
 type fcRequests struct {

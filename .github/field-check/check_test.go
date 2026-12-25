@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -195,6 +196,26 @@ func fcCheckObject(t *fcTarget, config cty.Value, created fcObject) (fcObject, b
 		})
 	}
 	r := &fcRun{fcTarget: t, corpus: corpus, kind: "test", base: config, cur: created, at: config, first: created}
+	if x, ok := fcExtraFields[t.test]; ok {
+		if x.resource != t.typ || part.index > 0 {
+			return created, false
+		}
+		done := false
+		fcWith(t.typ, func(p *fcProgress) { done = p.done[t.test] > 0; p.done[t.test]++ })
+		if done {
+			return created, false
+		}
+		r.kind = "few"
+		r.createWithAll(fcLeaves(t.res, t.ty))
+		r.findNoise()
+		r.findDriver()
+		for _, path := range x.fields {
+			if !fcLate() && r.recreate() {
+				r.field(leaves[path])
+			}
+		}
+		return r.cur, r.recreate()
+	}
 	fields, secrets := take("", 40, true), take("secret ", 5, false)
 	few, all := false, false
 	fcWith(t.typ, func(p *fcProgress) {
@@ -686,6 +707,17 @@ func (r *fcRun) try(l fcLeaf, action string, v fcValue, config, late, planned ct
 				r.cur = n
 			}
 		}
+		if req.status == 0 && !prior.state.IsNull() && planned.RawEquals(config) {
+			// the provider refuses it, not Keycloak: would it also do that for a new object?
+			if r.destroy(r.cur) == nil {
+				r.cur = r.none()
+				if n, e := r.change(r.cur, config); e == nil {
+					r.cur, out.Refused = n, true
+				} else if !n.state.IsNull() {
+					_ = r.destroy(n)
+				}
+			}
+		}
 		return fail("apply", err, req)
 	}
 	if next.state.IsNull() {
@@ -730,6 +762,15 @@ func (r *fcRun) try(l fcLeaf, action string, v fcValue, config, late, planned ct
 func (r *fcRun) reread(l fcLeaf, o fcObject) string {
 	other := cty.NilVal
 	switch {
+	case l.block && !strings.Contains(l.path, ".") && fcEmpty(fcFirst(o.state, l.path)):
+		// a block that Keycloak doesn't have any more
+		for _, c := range r.corpus.configs {
+			for _, b := range fcGet(c, l.path) {
+				if !fcEmpty(b) {
+					other = b
+				}
+			}
+		}
 	case l.block:
 	case l.ty == cty.String:
 		other = cty.StringVal("check-marker")
@@ -814,6 +855,11 @@ func fcChanges(l fcLeaf, now, other fcValue) []fcChange {
 		if i > 5 {
 			break
 		}
+		if i < 2 && now.v.AsValueMap()[k].IsKnown() && !now.v.AsValueMap()[k].IsNull() {
+			v := cty.StringVal(fcOtherText(now.v.AsValueMap()[k].AsString()))
+			add("key-change:"+k, put(k, v), "made up", cty.NilVal)
+			add("key-change-late:"+k, put(k, v), "made up", put(k, cty.UnknownVal(cty.String)))
+		}
 		add("key-clear:"+k, put(k, cty.StringVal("")), "empty", cty.NilVal)
 		add("key-remove:"+k, edit(func(m map[string]cty.Value) { delete(m, k) }), "empty", cty.NilVal)
 		add("key-clear-late:"+k, put(k, cty.StringVal("")), "empty", put(k, cty.UnknownVal(cty.String)))
@@ -826,6 +872,20 @@ func fcChanges(l fcLeaf, now, other fcValue) []fcChange {
 		}
 	}
 	return out
+}
+
+// fcOtherText returns another text of the same kind.
+func fcOtherText(s string) string {
+	if n, err := strconv.Atoi(s); err == nil {
+		return strconv.Itoa(n + 1)
+	}
+	switch s {
+	case "true":
+		return "false"
+	case "false":
+		return "true"
+	}
+	return "new-value"
 }
 
 // field runs all changes of one field. The result says if a value could be set.

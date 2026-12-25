@@ -20,7 +20,7 @@ KINDS = {
     'server-error': ('The apply fails: error 500 or 404',
                      'The configuration is valid for the provider, but Keycloak answers a request with "500 Internal Server Error" or "404 Not Found".'),
     'rejected': ('The apply fails without an optional field', 'The provider says that the field is optional, but without it, Keycloak answers with "400 Bad Request".'),
-    'refused': ('A valid change is refused', 'The plan fails because of old values that aren\'t in the configuration. The same configuration works for a new object.'),
+    'refused': ('A valid change is refused', 'The provider refuses the change because of old values, or values that Keycloak has added. They aren\'t in the configuration, and the same configuration works for a new object.'),
     'ignored': ('A change is ignored', 'The configuration changes, but the plan shows no change. Keycloak keeps the old value.'),
     'ignored-late': ('A value that is known only after the apply is ignored',
                      'The value comes from another resource that changes in the same apply. The apply succeeds, but Keycloak keeps the old value until the next one.'),
@@ -37,7 +37,7 @@ KINDS = {
     'rule': ('A change is refused by Keycloak', 'The configuration is valid for the provider, but Keycloak answers with "400 Bad Request". Often, this is a rule of Keycloak that the message explains.'),
     'kept': ('Keeps its value when it is removed from the configuration',
              'The plan shows no change, and Keycloak keeps the value. This can be intended, but then the documentation should say so.'),
-    'not-read': ('Changes in Keycloak aren\'t noticed', 'The provider doesn\'t read the value back, so a plan doesn\'t show if someone changed it in Keycloak. The check puts another value into the state, and it is still there after a refresh. The examples are the configured values.'),
+    'not-read': ('Changes in Keycloak aren\'t noticed', 'The provider doesn\'t read the value back, so a plan doesn\'t show if someone changed it in Keycloak. The check puts another value into the state, or a block that Keycloak doesn\'t have, and it is still there after a refresh. The examples are the configured values.'),
 }
 GONE, KEEP = 3, 30  # runs without an issue until it counts as gone, and until it is forgotten
 MINOR = ['rule', 'kept', 'not-read']
@@ -47,9 +47,10 @@ ACTIONS = {
     'clear': 'changing it to an empty value', 'clear-late': 'a value that is known only after the apply, and is empty',
     'remove': 'removing the field', 'set-late': 'setting it for the first time, to a value that is known only after the apply',
     'remove-one': 'removing one element', 'change-late-element': 'one element that is known only after the apply',
+    'key-change': 'changing the value of a key', 'key-change-late': 'a new value of a key that is known only after the apply',
     'key-clear': 'changing the value of a key to an empty text', 'key-remove': 'removing a key',
     'key-clear-late': 'a value of a key that is known only after the apply, and is empty', 'key-add-empty': 'adding a key with an empty value',
-    'key-set-late': 'a value of a key that is known only after the apply', 'create': 'creating the object with a value',
+    'key-set-late': 'a new key with a value that is known only after the apply', 'create': 'creating the object with a value',
     'create-empty': 'creating the object with an empty value', 'create-unset': 'creating the object without the field',
     'create-late': 'creating the object with a value that is known only after the apply', 'import': 'an import with a value',
     'import-empty': 'an import with an empty value', 'import-unset': 'an import without the field', 'import-update': 'the first change after an import',
@@ -115,6 +116,8 @@ def issues(s, default):
         if s['status'] != 400:
             return []
         return [('rejected' if action in ('remove', 'create-unset', 'key-remove') else 'rule', None)]
+    if action == 'reference':
+        return [] if plan == '(late)' or same(plan, after) else [('other-changed', None)]
     if action.startswith('secret'):
         return [('secret', None)] if s.get('sent') == 'no' else []
     if s.get('lost'):
@@ -163,14 +166,14 @@ def issues(s, default):
     for o in [] if imported else s.get('others') or []:
         name, change = o.split(': ', 1)
         planned, real = change.split(' -> ', 1)
-        if not same(planned, real) and (not is_empty(planned) or action.startswith(('change', 'clear', 'remove'))):
+        if not same(planned, real) and (not is_empty(planned) or action.startswith(('set', 'change', 'clear', 'remove'))):
             out.append(('other-changed', name))
-    if not block and s.get('reread') and not same(s['reread'], after) and action in ('set', 'create'):
+    if s.get('reread') and (is_empty(after) and not is_empty(s['reread']) if block else not same(s['reread'], after) and action in ('set', 'create')):
         out.append(('not-read', None))
     return out
 
 
-RANDOM = re.compile(r'(?P<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|(?P<name>tf-acc[a-z/-]*\d{6,})|(?P<certificate>MII[A-Za-z0-9+/=]{20,})')
+RANDOM = re.compile(r'(?P<id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|(?P<key>tf-acc[a-z/-]*\d{6,}(?= = ))|(?<=\d = ")(?P<value>tf-acc[a-z/-]*\d{6,})|(?P<name>tf[ -]acc[a-z/-]*\d{6,})|(?P<certificate>-----BEGIN[^"]*|MII[A-Za-z0-9+/=]{20,})')
 
 
 def readable(*texts, length=60):
@@ -206,7 +209,7 @@ def code(x):
 def only_differences(*texts):
     """Leave out the keys or elements that are the same in all of these values."""
     values = [x for x in texts if x not in EMPTY]
-    if len(set(values)) < 2 or max(map(len, values)) <= 50:
+    if len(set(values)) < 2 or max(len(RANDOM.sub('<name 1>', x)) for x in values) <= 50:
         return list(texts)
     for form, separator in ((r'\[?\{.*\}\]?', r', (?=[\w.-]+ = )'), (r'\[".*"\]', r', (?=")')):
         if all(re.fullmatch(form, x, re.S) for x in values):
@@ -233,17 +236,25 @@ def example(e, kind=''):
         return f'{code(shorten(before, 50))} → {code(shorten(config, 50))}: {message}'
     if e.get('lost'):
         return '<br>'.join(code(readable(x, length=90)[0]) for x in e['lost'][:4]) + (f'<br>and {len(e["lost"]) - 4} more' if len(e['lost']) > 4 else '')
-    if e.get('other'):
-        planned, _, real = e['other'].partition(': ')[2].partition(' -> ')
-        planned, real = readable(planned, real)
-        return f'planned {code(planned)}, Keycloak has {code(real)}'
+    if e.get('other') or e['action'] == 'reference':
+        planned, _, real = e['other'].partition(': ')[2].partition(' -> ') if e.get('other') else (e['plan'], '', e['after'])
+        before, config, planned, real = readable(e['before'], e['config'], planned, real)
+        if e['before'] == 'none':
+            return f'planned {code(planned)}, Keycloak has {code(real)}'
+        return f'`{e["field"] if e.get("other") else e["key"].split(".")[1]}`: {code(before)} → {code(config)}. Planned {code(planned)}, Keycloak has {code(real)}'
     if kind == 'not-read':
-        return code(readable(e['config'])[0])
+        return code(readable(e['reread'] if is_empty(e['config']) else e['config'])[0])
     if kind == 'inconsistent':
-        before, first, final = readable(e['before'], e['late_plan'], e['plan'])
-        return f'old value {code(before)}, first plan {code(first)}, final plan {code(final)}'
+        before, config, first, final = readable(e['before'], e['config'], e['late_plan'], e['plan'])
+        return f'{code(before)} → {code(config)}. The plan shows {code(first)}, but the apply {code(final)}'
     before, config, after = readable(e['before'], e['config'], e['after'])
     return f'{code(before)} → {code(config)}, Keycloak has {code(after)}'
+
+
+def clarity(e, kind):
+    """The best example has the smallest number: only one thing changes in it, and nothing is left out."""
+    keys = [set(re.findall(r'([\w.-]+) = ', e[x])) if e[x].startswith('{') else set() for x in ('before', 'config')]
+    return (all(keys) and len(keys[0] ^ keys[1]) > 1 or e['before'] == e['config']) * 4 + (e['before'] == 'none') * 2 + ('…' in example(e, kind))
 
 
 def main():
@@ -286,12 +297,13 @@ def main():
                 field = other or s['field']
                 reason = rule_for(kind, s['resource'], field, s['action'], s.get('origin'))
                 i = (known if reason else found).setdefault((kind, s['resource'], field), {'actions': collections.OrderedDict(), 'bases': set(), 'example': None, 'reason': reason})
-                i['actions'][(s['action'], s['field'] if other else '')] = 1
+                i['actions'][(s['action'], s['key'] if s['action'] == 'reference' else s['field'] if other else '')] = 1
                 i['bases'].add(s['base'])
-                if i['example'] is None:
-                    i['example'] = {k: s.get(k) for k in ('before', 'config', 'late_plan', 'plan', 'after', 'error', 'lost', 'test', 'action', 'base')}
-                    if other:
-                        i['example']['other'] = next((o for o in s.get('others') or [] if o.startswith(other + ': ')), other + ': ')
+                e = {k: s.get(k) for k in ('before', 'config', 'late_plan', 'plan', 'after', 'error', 'lost', 'test', 'action', 'base', 'key', 'field', 'reread')}
+                if other:
+                    e['other'] = next((o for o in s.get('others') or [] if o.startswith(other + ': ')), other + ': ')
+                if i['example'] is None or clarity(e, kind) < clarity(i['example'], kind):
+                    i['example'] = e
     # a late value doesn't need its own entry if the same change also fails with a known value
     for key in [k for k in found if k[0] == 'ignored-late']:
         plain = {x for k in ('ignored', 'not-written', 'every-plan') for x, _ in found.get((k,) + key[1:], {'actions': {}})['actions']}
@@ -370,7 +382,7 @@ def summary(a, fields, results, known, missing, checked, steps, changes):
     if minor:
         out += ['', 'Less important, often intended:', '', '| Issue | Fields | What happens |', '|---|---|---|']
         out += [f'| [{KINDS[k][0]}](#user-content-{k}) | {len(groups[k])} | {KINDS[k][1]} |' for k in minor]
-    out += ['', '## Fields', '', 'Examples are written as `old value` → `configured value`. `<name>` and `<id>` stand for random names and IDs, with a number if there are several.', '']
+    out += ['', '## Fields', '', 'Examples are written as `old value` → `configured value`. `<name>`, `<id>`, `<key>` and so on stand for random values, with a number if there are several.', '']
     for k in order:
         table = ['| Field | Resource | When | Example |', '|---|---|---|---|']
         rows = collections.defaultdict(list)  # the same field often has the same issue in several resources
@@ -379,7 +391,8 @@ def summary(a, fields, results, known, missing, checked, steps, changes):
         for field, items in sorted(rows.items(), key=lambda x: (-len(x[1]), min(i['resource'] for i in x[1]), x[0])):
             text = when({'kind': k, 'actions': list(dict.fromkeys(a for i in items for a in i['actions'])), 'bases': sorted({b for i in items for b in i['bases']})})
             names = ', '.join(sorted(i['resource'][len('keycloak_'):] for i in items))
-            table.append(f"| {'several' if field == '*' else '`' + field + '`'} | {f'**{len(items)} resources:** ' if len(items) > 1 else ''}{names} | {text} | {example(items[0]['example'], k)} |")
+            best = min((i['example'] for i in items), key=lambda e: clarity(e, k))
+            table.append(f"| {'several' if field == '*' else '`' + field + '`'} | {f'**{len(items)} resources:** ' if len(items) > 1 else ''}{names} | {text} | {example(best, k)} |")
         head = f'<a id="{k}"></a>\n\n### {KINDS[k][0]} ({len(groups[k])})\n\n'
         if k in MINOR or len(groups[k]) > 60:
             out += [head + '<details><summary>Show the fields</summary>', ''] + table + ['', '</details>', '']
@@ -400,13 +413,21 @@ def summary(a, fields, results, known, missing, checked, steps, changes):
 
 
 def when(i):
-    others = [x.partition(':')[2] for x in i['actions']]
+    others = [x.partition(':')[2] for x in i['actions'] if not x.startswith('reference:')]
+    names = [x.partition(':')[2].split('.', 1) for x in i['actions'] if x.startswith('reference:')]
+    if names:
+        text = 'when ' + ' or '.join(f"`{field}` of the `{resource[len('keycloak_'):]}` that it refers to" for resource, field in names) + ' changes'
+        return when(dict(i, actions=[x for x in i['actions'] if not x.startswith('reference:')])) + '; ' + text if any(others) else text
+    if any(others) and all(x.startswith('create') for x in i['actions']):
+        return 'when the object is created'
     if any(others):
         # this field changes, or gets another planned value, when something else is changed
         names = list(dict.fromkeys(x for x in others if x))
         text = 'when ' + (' or '.join(f'`{x}`' for x in names) if len(names) < 3 else f'`{names[0]}`, `{names[1]}` or another field') + ' changes'
         return text + (' to a value that is known only after the apply' if i['kind'] == 'inconsistent' else '')
     words = []
+    if i['kind'] == 'not-read':
+        return 'a block that Keycloak doesn\'t have' if 'create-empty' in i['actions'] else 'another value'
     for x in i['actions']:
         w = ACTIONS.get(x, x)
         if w not in words:

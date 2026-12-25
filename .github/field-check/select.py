@@ -62,7 +62,7 @@ def check(corpus, fields, shard, count, other=''):
     for _, resource, part, parts in mine:
         paths = set(leaves[resource][part::parts])
         paths |= {'pair ' + x for x in paths}
-        left = {t: s & paths for t, s in tests[resource].items()}
+        left = {t: s & paths for t, s in tests[resource].items() if not t.startswith('TestAccFieldCheckExtra')}
         covered, picked = set(), []
         while left and len(picked) < 10:
             t = max(sorted(left), key=lambda t: (len(left[t] - covered), len(tests[resource][t])))
@@ -70,7 +70,10 @@ def check(corpus, fields, shard, count, other=''):
                 break
             covered |= left.pop(t)
             picked.append(t)
+        # objects for bugs that need certain settings
         chosen |= set(picked)
+        if part == 0 and resource != 'keycloak_realm':
+            chosen |= {t for t in tests[resource] if t.startswith('TestAccFieldCheckExtra')}
         plan[resource] = {f: next((t for t in picked if prefix + f in tests[resource][t]), None) for prefix in ('', 'pair ') for f in leaves[resource]
                           if any(prefix + f in tests[resource][t] for t in picked)}
         for f in leaves[resource]:

@@ -475,3 +475,74 @@ resource "keycloak_group_admin_permissions" "x" {
 }
 `+fmt.Sprintf(fcPolicies, ""))
 }
+
+// fcExtraFields has fields that are also checked on an object with certain other settings, because their bugs need them.
+var fcExtraFields = map[string]struct {
+	resource string
+	fields   []string
+}{
+	"TestAccFieldCheckExtraClientWithRootUrl":       {"keycloak_openid_client", []string{"description", "web_origins"}},
+	"TestAccFieldCheckExtraClientWithAuthorization": {"keycloak_openid_client", []string{"authorization"}},
+	"TestAccFieldCheckExtraSamlClientCertificates":  {"keycloak_saml_client", []string{"signing_certificate", "encryption_certificate", "signing_private_key"}},
+}
+
+// A client with a root URL that doesn't need redirect URIs: Keycloak adds some by itself.
+func TestAccFieldCheckExtraClientWithRootUrl(t *testing.T) {
+	fcObjects(t, "", `
+resource "keycloak_openid_client" "x" {
+  count                        = 2
+  realm_id                     = keycloak_realm.r.id
+  client_id                    = "c${count.index}"
+  access_type                  = "PUBLIC"
+  direct_access_grants_enabled = true
+  root_url                     = "https://example.com"
+  web_origins                  = ["https://other${count.index}.example"]
+  description                  = "text ${count.index}"
+}
+`)
+}
+
+// A client that gets authorization later.
+func TestAccFieldCheckExtraClientWithAuthorization(t *testing.T) {
+	fcObjects(t, "", `
+resource "keycloak_openid_client" "first" {
+  realm_id                 = keycloak_realm.r.id
+  client_id                = "c0"
+  access_type              = "CONFIDENTIAL"
+  service_accounts_enabled = true
+  authorization {
+    policy_enforcement_mode = "ENFORCING"
+  }
+}
+
+resource "keycloak_openid_client" "second" {
+  realm_id                 = keycloak_realm.r.id
+  client_id                = "c1"
+  access_type              = "CONFIDENTIAL"
+  service_accounts_enabled = true
+  depends_on               = [keycloak_openid_client.first]
+}
+`)
+}
+
+// Keycloak returns the SHA1 of certificates and keys, but only if they are valid.
+func TestAccFieldCheckExtraSamlClientCertificates(t *testing.T) {
+	fcObjects(t, "", `
+resource "keycloak_saml_client" "first" {
+  realm_id               = keycloak_realm.r.id
+  client_id              = "c0"
+  signing_certificate    = file("testdata/saml-cert.pem")
+  encryption_certificate = file("testdata/saml-cert.pem")
+  signing_private_key    = file("testdata/saml-key.pem")
+}
+
+resource "keycloak_saml_client" "second" {
+  realm_id                = keycloak_realm.r.id
+  client_id               = "c1"
+  sign_documents          = false
+  sign_assertions         = false
+  client_signature_required = false
+  depends_on              = [keycloak_saml_client.first]
+}
+`)
+}
