@@ -87,8 +87,9 @@ def check(corpus, fields, shard, count, other=''):
             plan[resource].setdefault(f, next((t for t in picked if block and block in tests[resource][t]), picked[0]))
         # the check can add other settings by itself, but no references to objects that don't exist
         most = max(sorted(tests[resource]), key=lambda t: (len(refers[resource][t]), sum(not x.startswith('change ') for x in tests[resource][t]), t in picked))
-        chosen.add(most)
-        plan[resource].update(all=most, few=next((t for t in picked if t != most), most))
+        settings = max(sorted(tests[resource]), key=lambda t: (sum(not x.startswith('change ') for x in tests[resource][t]), t in picked))
+        chosen |= {most, settings}
+        plan[resource].update(all=most, most=settings if settings != most else None, few=next((t for t in picked if t != most), most))
     return {'ONLY': ' '.join(f'{r}:{i}/{n}' for _, r, i, n in mine), 'TESTS': '^(' + '|'.join(sorted(chosen)) + ')$',
             'PLAN': json.dumps(plan)}
 

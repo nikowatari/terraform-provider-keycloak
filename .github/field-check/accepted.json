@@ -63,6 +63,15 @@
   {
     "why": "expected behavior",
     "kinds": [
+      "not-written"
+    ],
+    "fields": "keycloak_openid_client\\.client_secret",
+    "actions": "create",
+    "reason": "A public client has no secret."
+  },
+  {
+    "why": "expected behavior",
+    "kinds": [
       "not-written",
       "ignored",
       "ignored-late",

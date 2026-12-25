@@ -198,7 +198,7 @@ func fcCheckObject(t *fcTarget, config cty.Value, created fcObject) (fcObject, b
 	}
 	r := &fcRun{fcTarget: t, corpus: corpus, kind: "test", base: config, cur: created, at: config, first: created}
 	fields, secrets := take("", 40, true), take("secret ", 5, false)
-	few, all := false, false
+	few, all := false, ""
 	fcWith(t.typ, func(p *fcProgress) {
 		once := func(k string) bool {
 			if !planned(k) || p.done[k] > 0 || p.busy[k] > 0 || p.tries[k] >= 3 {
@@ -209,9 +209,14 @@ func fcCheckObject(t *fcTarget, config cty.Value, created fcObject) (fcObject, b
 			return true
 		}
 		few = once("few")
-		all = part.index == 0 && once("all")
+		// the test with the most references, and the one with the most settings
+		for _, k := range []string{"all", "most"} {
+			if part.index == 0 && all == "" && once(k) {
+				all = k
+			}
+		}
 	})
-	if len(fields)+len(secrets) == 0 && !few && !all {
+	if len(fields)+len(secrets) == 0 && !few && all == "" {
 		return created, false
 	}
 	r.findNoise()
@@ -240,12 +245,12 @@ func fcCheckObject(t *fcTarget, config cty.Value, created fcObject) (fcObject, b
 		}
 		fcWith(t.typ, func(p *fcProgress) { delete(p.busy, "few"); p.done["few"] += fcBool(ok) })
 	}
-	if all {
+	if all != "" {
 		ok := !fcLate() && r.recreate() && r.allSettings()
 		if !ok {
 			fcEmit(fcStep{Resource: t.typ, Field: "*", Test: t.test, Base: "all", Action: "create", Stage: "setup", Error: fmt.Sprint("the object with all settings can't be created: ", r.why)})
 		}
-		fcWith(t.typ, func(p *fcProgress) { delete(p.busy, "all"); p.done["all"] += fcBool(ok) })
+		fcWith(t.typ, func(p *fcProgress) { delete(p.busy, all); p.done[all] += fcBool(ok) })
 	}
 	if !r.recreate() {
 		return created, false
@@ -255,6 +260,8 @@ func fcCheckObject(t *fcTarget, config cty.Value, created fcObject) (fcObject, b
 }
 
 var fcUUID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-`)
+
+var fcRandom = regexp.MustCompile(`tf.acc`)
 
 func fcLate() bool { return time.Now().After(fcDeadline) }
 
@@ -902,7 +909,11 @@ func (r *fcRun) field(l fcLeaf) bool {
 		return false
 	}
 	other := r.second(l, now)
-	for _, ch := range fcChanges(l, now, other) {
+	changes := fcChanges(l, now, other)
+	if real, ok := r.realValue(l, now, other); ok {
+		changes = append(changes, fcChange{"change", real, cty.NilVal})
+	}
+	for _, ch := range changes {
 		c, ok := r.with(l.path, ch.value.v)
 		if !ok {
 			continue
@@ -980,6 +991,23 @@ func (r *fcRun) second(l fcLeaf, now fcValue) fcValue {
 		}
 	}
 	return fcValue{}
+}
+
+// realValue finds a value of another test that isn't random or made up, if the other value is. A random name is no valid certificate, for example.
+func (r *fcRun) realValue(l fcLeaf, now, other fcValue) (fcValue, bool) {
+	if l.ty != cty.String || other.v == cty.NilVal || other.origin != "made up" && !fcRandom.MatchString(fcText(other.v)) {
+		return fcValue{}, false
+	}
+	for _, c := range r.corpus.configs {
+		for _, v := range fcGet(c, l.path) {
+			if v.IsKnown() && !fcEmpty(v) && !fcSame(v, now.v) && !fcRandom.MatchString(fcText(v)) && !fcUUID.MatchString(fcText(v)) {
+				if c, ok := r.with(l.path, v); ok && r.validate(c) == nil {
+					return fcValue{v, "other test"}, true
+				}
+			}
+		}
+	}
+	return fcValue{}, false
 }
 
 // ignored changes the configuration of a field that is in ignore_changes, together with another field. Terraform plans
