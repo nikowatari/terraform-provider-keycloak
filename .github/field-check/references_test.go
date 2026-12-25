@@ -19,9 +19,9 @@ var fcReferences sync.Map // the references that were checked, so that each one 
 
 // fcCheckReferences changes objects that others refer to. A computed value of the other object can contain a value of the changed one,
 // such as the path of a group, which contains the name of its parent. The plan of the other object has to show that.
-func fcCheckReferences(objects []*fcKnown) {
+func fcCheckReferences(objects []*fcKnown, sources []fcSource) {
 	parts := fcParts()
-	for _, x := range objects {
+	for i, x := range objects {
 		if p, ok := parts[x.typ]; parts != nil && (!ok || p.index > 0) || fcLate() {
 			continue
 		}
@@ -35,6 +35,7 @@ func fcCheckReferences(objects []*fcKnown) {
 				}
 				if fields := x.computedFrom(y.config.GetAttr(l.path)); len(fields) > 0 {
 					if _, done := fcReferences.LoadOrStore(x.typ+" "+y.typ+" "+l.path, true); !done {
+						x.world = fcWriteWorld(objects[:i], sources)
 						x.changeReferenced(y, l, fields)
 					}
 				}
@@ -106,6 +107,7 @@ func (x *fcKnown) changeReferenced(y *fcKnown, l fcLeaf, fields []string) {
 	x.cur = o
 	for _, k := range fields {
 		fcEmit(fcStep{Resource: x.typ, Field: k, Test: x.test, Base: "test", Action: "reference", Key: y.typ + "." + l.path, Origin: "object",
+			World: x.world, Was: fcWriteConfig(x.config, cty.NilVal), Now: fcWriteConfig(x.config, cty.NilVal), Changed: fcAttribute(y.cur.state, "id"),
 			Before: fcTextAt(y.config, l.path), Config: fcTextAt(changed, l.path), Plan: fcTextAt(first.state, k), After: fcTextAt(o.state, k)})
 	}
 }

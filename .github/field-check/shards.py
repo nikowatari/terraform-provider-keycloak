@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Select what one shard has to do. Prints shell variables.
 
-select.py record <file with all test names> <shard> <number of shards> [regular expression]
+shards.py record <file with all test names> <shard> <number of shards> [regular expression]
     TESTS: the tests of this shard, for recording the configurations of all objects
-select.py check <corpus folder> <fields.jsonl> <shard> <number of shards> [other corpus folder]
+shards.py check <corpus folder> <fields.jsonl> <shard> <number of shards> [other corpus folder]
     ONLY:  the resources and parts of their fields that this shard checks
     TESTS: a few tests that create objects with these fields
     PLAN:  which test checks which field, as JSON

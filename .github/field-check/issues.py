@@ -44,8 +44,24 @@ def by_finding(issues):
     return {key: i for i in issues for key in i['findings']}
 
 
+VALUE = {'set', 'add', 'change', 'create', 'key-change', 'import', 'ignore-change', 'update', 'reference', 'import-update'}
+
+
+def signature(i):
+    """What findings of the same cause have in common, apart from their fields and resources."""
+    actions = [a.partition(':')[0] for a in i['actions']]
+    if any(a in VALUE for a in actions):
+        change = 'value'
+    else:
+        change = 'late' if all(a.endswith('-late') or a == 'change-late-element' for a in actions) else 'empty'
+    if i['kind'] == 'other-changed':
+        change = ' '.join(sorted({a.partition(':')[2] for a in i['actions']}))
+    m = re.search(r'(\d{3}) [A-Z][A-Za-z ]+\. Response body: (.*)', i['example'].get('error') or '', re.S)
+    return i['kind'], change, m.group(1) + re.sub(r'[0-9a-f-]{36}', '', m.group(2))[:150] if m else ''
+
+
 def groups(results):
-    """Put findings of the same kind that share a field or a resource together, because they usually have the same cause."""
+    """Put findings with the same signature that share a field or a resource together, because they usually have the same cause."""
     parent = {}
 
     def find(x):
@@ -53,10 +69,10 @@ def groups(results):
             x = parent[x]
         return x
     for i in results.values():
-        parent[find((i['kind'], 'resource', i['resource']))] = find((i['kind'], 'field', i['field']))
+        parent[find((signature(i), 'resource', i['resource']))] = find((signature(i), 'field', i['field']))
     out = collections.defaultdict(dict)
     for key, i in sorted(results.items()):
-        out[find((i['kind'], 'resource', i['resource']))][key] = i
+        out[find((signature(i), 'resource', i['resource']))][key] = i
     return sorted(out.values(), key=lambda g: min(g))
 
 
@@ -67,31 +83,32 @@ def names(items, many):
     return f'`{items[0]}`' if len(items) == 1 else ' and '.join(f'`{x}`' for x in items) if len(items) == 2 else f'`{items[0]}` and {len(items) - 1} other {many}'
 
 
-def plan(issues, results, finished, title, table, about):
+def plan(issues, results, examples, finished, title, body, again, version):
     """Return what has to be done with the issues: a list of new, reopened and closed ones with their texts.
 
-    finished(finding) returns why a finding doesn't need an issue any more, or None. title(kind) and table(findings) return the texts.
+    Only findings that were reproduced, which are the ones in examples, open an issue. finished(finding) returns why a finding doesn't
+    need an issue any more, or None. title(kind), body(findings) and again(findings) return the texts.
     """
     actions = []
     found = by_finding(issues)
     for issue in issues:
-        again = {key: i for key, i in results.items() if key in found and found[key] is issue}
-        if issue['state'] == 'closed' and again:
-            actions.append({'action': 'reopened', 'issue': issue, 'text': 'The field check found this again, so the issue is open again.\n\n'
-                            f'{table(again)}\n\n{about}\n\nIf this is expected behavior, add a rule to `accepted.json`. Then the check closes the issue, and it stays closed.'})
+        shown = [key for key in sorted(results) if key in examples and found.get(key) is issue]
+        if issue['state'] == 'closed' and shown:
+            actions.append({'action': 'reopened', 'issue': issue, 'text': again(shown)})
         if issue['state'] == 'open' and not any(key in results for key in issue['findings']):
             reasons = collections.defaultdict(list)
             for key in issue['findings']:
                 reasons[finished(key)].append('`' + key.split(' ', 1)[1] + '`')
             if None not in reasons:
                 text = next(iter(reasons)) if len(reasons) == 1 else '\n'.join(f"- {', '.join(fields)}: {reason}" for reason, fields in reasons.items())
-                actions.append({'action': 'closed', 'issue': issue, 'text': f'{text}\n\n{about}'})
-    for group in groups({k: i for k, i in results.items() if k not in found}):
+                actions.append({'action': 'closed', 'issue': issue, 'text': f'{text}\n\n{version}'})
+    for group in groups({k: i for k, i in results.items() if k in examples and k not in found}):
         items = list(group.values())
         actions.append({
             'action': 'new', 'findings': sorted(group),
-            'title': f"{title(items[0]['kind'])}: {names((i['field'] for i in items), 'fields')} of {names((i['resource'] for i in items), 'resources')}",
-            'text': f'{table(group)}\n\n{about}\n\n<!-- field-check: {json.dumps(sorted(group))} -->\n'})
+            'title': (f"{names((i['field'] for i in items), 'fields')} of " if items[0]['field'] != '*' else '')
+                     + f"{names((i['resource'] for i in items), 'resources')}: {title(items[0]['kind'])}",
+            'text': f'{body(sorted(group))}\n\n<!-- field-check: {json.dumps(sorted(group))} -->\n'})
     return actions[:LIMIT]
 
 
@@ -117,8 +134,8 @@ def apply(repository, issues, actions):
             issue.update(state='closed' if closed else 'open', change=a['action'])
 
 
-def preview(actions):
-    """Show what apply() would do."""
+def preview(actions, failed):
+    """Show what apply() would do. failed has the findings that couldn't be reproduced, with the reason."""
     out = ['# Preview of the issues', '', 'Nothing was created or changed. With `CREATE_ISSUES`, this run would do the following.', '']
     for action, what in (('new', 'Create {}'), ('reopened', 'Reopen {}, with a comment'), ('closed', 'Close {}, with a comment')):
         some = [a for a in actions if a['action'] == action]
@@ -127,4 +144,10 @@ def preview(actions):
         for n, a in enumerate(some, 1):
             head = f"{n}. {a['title']}" if action == 'new' else f"#{a['issue']['number']}"
             out += [f"<details><summary>{re.sub('`([^`]*)`', r'<code>\1</code>', head)}</summary>", '', a['text'].strip(), '', '</details>', '']
-    return '\n'.join(out if actions else out[:2] + ['There is nothing to do.', '']) + '\n'
+    if not actions:
+        out = out[:2] + ['There is nothing to do.', '']
+    if failed:
+        out += [f'## No issue for {len(failed)} findings', '', 'They could not be reproduced with real Terraform, so they are only in the summary.', '',
+                '| Finding | Reason |', '|---|---|']
+        out += [f"| `{key}` | {' '.join(reason.split()).replace('|', chr(92) + '|')[:300]} |" for key, reason in sorted(failed.items())] + ['']
+    return '\n'.join(out) + '\n'

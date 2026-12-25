@@ -10,7 +10,8 @@ There is no list of resources or fields to maintain. The check hooks into the ac
 
 1. **Record:** all acceptance tests run once. The check writes down the configuration of every object that they create.
 2. **Check:** for each resource, it runs a few of these tests again. When a test has created an object, the check changes the fields of that object one by one, and then puts the object back.
-3. **Report:** the results of all shards become one summary.
+3. **Reproduce:** every finding becomes a complete example that is run with real Terraform, see below.
+4. **Report:** the results of all shards become one summary.
 
 So a new field is checked as soon as the provider has it, and a new resource as soon as it has an acceptance test. The values come from the tests, from the list of allowed values in the schema, or are made up. Fields that couldn't be checked are listed at the end of the summary.
 
@@ -46,8 +47,11 @@ The summary starts with what is new or gone. An issue is new if none of the last
 | `references_test.go` | The changes of objects that others refer to |
 | `values_test.go` | Helpers for values and schemas |
 | `acceptance/` | Acceptance tests that the provider doesn't have yet, see below |
+| `configs_test.go` | Writes the complete configurations for the examples |
+| `reproduce.py` | Makes an example for each finding, and runs it with real Terraform |
+| `texts.py` | The texts of the issues |
 | `issues.py` | Creates, reopens and closes issues for the findings, see below |
-| `select.py` | Distributes the work over the shards |
+| `shards.py` | Distributes the work over the shards |
 | `report.py` | Decides what is an issue, and writes the summary |
 | `accepted.json` | Findings that were looked at and are no issue, with the reason |
 | `run.sh` | The steps of the workflow |
@@ -58,13 +62,20 @@ The files `*_test.go` are copied into the `provider` package before the tests ar
 
 The check can only change objects that an acceptance test creates. If no test covers a field, or a reference to another object, the right fix is an acceptance test for it. The folder `acceptance` has the ones that the provider doesn't have yet. They are normal tests that don't know anything about the check, and pass without it. They can be moved to the `provider` folder of the provider as they are. If it has a file with the same name, that one is used.
 
+## Examples
+
+The check talks to the provider directly, without Terraform. Before a finding becomes an issue, `reproduce.py` makes a complete Terraform configuration for it and runs it, like a reader of the issue would do: apply, change something, apply again, and plan. It uses the values that the check has used. Only IDs are replaced by references to the other resources of the example, because Keycloak creates new ones every time.
+
+Each finding has a few candidates, the simplest one first. If none of them shows the problem, there is no issue. The examples run on a normal Keycloak if possible, and otherwise with the preview features or the old permissions. The issue says which features it needs.
+
 ## Issues
 
 Set `CREATE_ISSUES` to `true` at the top of [the workflow](../workflows/field-check.yml), and allow issues in the settings of the repository. Then the nightly run creates an issue for every finding that has none, and the summary links them. As long as it is `false`, nothing is created, and the summary ends with a preview: all issues and comments exactly as they would be made.
 
 - If a finding is found again after its issue was closed, the issue is reopened, with a comment that says what was found.
 - If none of the findings of an issue was found in three runs in a row, although their fields were checked, the issue is closed, with a comment. The same happens if `accepted.json` says that it is expected behavior.
-- Findings of the same kind that share a field or a resource go into the same issue, because they usually have the same cause.
+- An issue has the sections of [Keycloak's template for bug reports](https://github.com/keycloak/.github/blob/main/.github/ISSUE_TEMPLATE/bug.yml). The steps and the output come from the example.
+- Findings of the same kind, with the same kind of change and the same error, go into the same issue if they share a field or a resource. They usually have the same cause.
 - Each issue contains a hidden list of its findings. A finding that is in the list of any issue with the label `field-check`, open or closed, doesn't get a new one. So the title and the text can be changed, but not the hidden list.
 - The less important kinds of findings don't get issues, and neither do runs for another branch or repository.
 

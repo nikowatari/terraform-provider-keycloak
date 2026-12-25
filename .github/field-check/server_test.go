@@ -117,14 +117,14 @@ func (s *fcServer) ApplyResourceChange(ctx context.Context, req *tfprotov5.Apply
 			s.know(req.TypeName, config, fcObject{fcDecode(resp.NewState, ty), resp.Private})
 			// nothing else is going on once all objects exist
 			if len(s.objects) == fcCreated()[fmt.Sprint(s.test, "/", s.run)] {
-				fcCheckReferences(s.objects)
+				fcCheckReferences(s.objects, fcSourcesOf(s.test))
 			}
 		}()
 		// if there are several objects, use the last one, so that there are other values for references
 		if n := fcLoadCorpus(req.TypeName, ty).created[fmt.Sprint(s.test, "/", s.run)]; len(siblings) < n {
 			return resp, err
 		}
-		o := &fcTarget{s: s.ProviderServer, typ: req.TypeName, res: res, ty: ty, test: s.test, siblings: siblings, known: known}
+		o := &fcTarget{s: s.ProviderServer, typ: req.TypeName, res: res, ty: ty, test: s.test, siblings: siblings, known: known, world: fcWriteWorld(known, fcSourcesOf(s.test))}
 		if cur, ok := fcCheckObject(o, config, fcObject{state, resp.Private}); ok {
 			resp.NewState, resp.Private = fcEncode(cur.state, ty), cur.private
 		}

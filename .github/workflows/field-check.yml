@@ -30,6 +30,7 @@ env:
   CREATE_ISSUES: false
   REPOSITORY: ${{ inputs.repository || 'keycloak/terraform-provider-keycloak' }}
   REF: ${{ inputs.ref || 'main' }}
+  TERRAFORM_VERSION: 1.15.8
   KEYCLOAK_VERSION: ${{ inputs.keycloak-version || '26.8.4' }}
 
 jobs:
@@ -68,6 +69,7 @@ jobs:
           CGO_ENABLED=0 go test -c -o provider.test ./provider &
           make user-federation-example authz-policy-example
           wait -n && test -x provider.test
+          CGO_ENABLED=0 go build -o bin/terraform-provider-keycloak .
 
       - name: Upload
         uses: actions/upload-artifact@v7
@@ -76,6 +78,7 @@ jobs:
           retention-days: 3
           path: |
             provider-source/provider.test
+            provider-source/bin
             provider-source/provider/testdata
             provider-source/scripts
             provider-source/custom-user-federation-example/build/libs
@@ -111,7 +114,7 @@ jobs:
         uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_wrapper: false
-          terraform_version: 1.15.8
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
       - &keycloak
         name: Start Keycloak
         run: .github/field-check/run.sh keycloak
@@ -172,8 +175,44 @@ jobs:
             work/fields.jsonl
             work/*.log
 
+  # Makes a complete example for each finding, and runs it like a reader of an issue would do.
+  reproduce:
+    name: reproduce (${{ matrix.shard }})
+    needs: check
+    if: ${{ !cancelled() && needs.check.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+        shards: [3]
+    steps:
+      - *checkout
+      - *download-build
+      - *terraform
+      - name: Download the results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: steps-*
+          path: steps
+      - name: Reproduce
+        run: .github/field-check/run.sh reproduce
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
+      - name: Upload
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: reproductions-${{ matrix.shard }}
+          retention-days: 30
+          path: |
+            work/reproductions-*.json
+            work/findings.json
+
   report:
-    needs: [build, check]
+    needs: [build, check, reproduce]
     permissions:
       contents: read
       actions: read
@@ -187,6 +226,12 @@ jobs:
         with:
           pattern: steps-*
           path: steps
+      - name: Download the examples
+        continue-on-error: true # without them, there are only no issues
+        uses: actions/download-artifact@v8
+        with:
+          pattern: reproductions-*
+          path: reproductions
       - name: Download the last results
         # only runs that checked the same thing can be compared
         if: ${{ env.REPOSITORY == 'keycloak/terraform-provider-keycloak' && env.REF == 'main' }}
@@ -204,7 +249,9 @@ jobs:
           python3 .github/field-check/report.py --fields fields.jsonl --accepted .github/field-check/accepted.json \
             --previous previous/results.json --results results.json --summary field-check.md \
             --title "Field check of the Keycloak provider" --about "$about" \
-            ${ISSUES:+--issues "$ISSUES" --run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"} ${PREVIEW:+--preview issues.md} steps/*/steps.jsonl
+            ${ISSUES:+--issues "$ISSUES" --run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"} ${PREVIEW:+--preview issues.md} \
+            --keycloak "$KEYCLOAK_VERSION" --version "Provider [\`$REF\` at \`${COMMIT:0:7}\`]($url/commit/$COMMIT), Keycloak $KEYCLOAK_VERSION, Terraform $TERRAFORM_VERSION." \
+            $(find reproductions -name 'reproductions-*.json' -printf '--reproductions %p ') steps/*/steps.jsonl
           cat field-check.md >> "$GITHUB_STEP_SUMMARY"
           ! test -f issues.md || cat issues.md >> "$GITHUB_STEP_SUMMARY"
         env:

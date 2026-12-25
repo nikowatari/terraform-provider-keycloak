@@ -2,13 +2,17 @@
 """Turn the results of the field check into a list of issues and a summary.
 
 report.py --fields fields.jsonl --accepted accepted.json --results results.json --summary summary.md
-          [--previous results.json] [--title text] [--about markdown] [--issues owner/repository] [--preview issues.md] [--run url] <out.jsonl>...
+          [--previous results.json] [--title text] [--about markdown] [--issues owner/repository] [--preview issues.md] [--run url]
+          [--reproductions reproductions.json]... [--version text] [--keycloak version] <out.jsonl>...
+report.py --fields fields.jsonl --accepted accepted.json --findings findings.json <out.jsonl>...
 """
 import argparse
 import collections
 import datetime
 import json
 import re
+
+import texts
 
 EMPTY = {'null', 'none', '""', '0', 'false', '{}', '[]', ''}
 
@@ -271,16 +275,58 @@ def clarity(e, kind):
     return (all(keys) and len(keys[0] ^ keys[1]) > 1 or e['before'] == e['config']) * 4 + (e['before'] == 'none') * 2 + ('…' in example(e, kind))
 
 
+def candidates(steps, configs, fields):
+    """The steps that make the best examples, with their complete configurations. The first one is the best, and each action has only one."""
+    blocks = {(r, f) for (r, f), x in fields.items() if 'B' in x['flags']}
+
+    def without_empty_blocks(resource, config, path=''):
+        """There is no empty block, it has to be left out."""
+        if not isinstance(config, dict):
+            return config
+        out = {}
+        for k, v in config.items():
+            if (resource, path + k) in blocks and isinstance(v, list):
+                v = [without_empty_blocks(resource, x, f'{path}{k}.') for x in v]
+                if not v:
+                    continue
+            out[k] = v
+        return out
+
+    def size(s):
+        return sum(len(json.dumps(configs.get(s.get(k)) or '')) for k in ('was', 'now', 'takeover'))
+    out, actions = [], set()
+    # simple changes are easier to understand
+    simple = ['change', 'set', 'key-change', 'change-late', 'key-change-late', 'set-late', 'add', 'remove', 'create', 'create-unset', 'clear']
+
+    def rank(x):
+        action = x[1]['action']
+        return x[0], ('few', 'test', 'all').index(x[1]['base']), simple.index(action) if action in simple else len(simple), size(x[1])
+    for _, s in sorted(steps, key=rank):
+        if s['action'] in actions or not s.get('now'):
+            continue
+        actions.add(s['action'])
+        world = [{**o, 'config': without_empty_blocks(o['type'], o['config'])} for o in configs.get(s.get('world')) or []]
+        out.append({'world': world, **{k: s[k] for k in ('resource', 'field', 'action', 'key', 'config', 'error', 'ignored', 'changed', 'test', 'base') if s.get(k)},
+                    **{k: without_empty_blocks(s['resource'], configs.get(s.get(k))) for k in ('was', 'now', 'takeover')}})
+    return out[:5]
+
+
 def main():
     a = argparse.ArgumentParser()
-    for x in ('fields', 'accepted', 'results', 'summary'):
+    for x in ('fields', 'accepted'):
         a.add_argument('--' + x, required=True)
+    for x in ('results', 'summary'):
+        a.add_argument('--' + x)
     a.add_argument('--previous')
     a.add_argument('--title', default='Field check')
     a.add_argument('--about', default='')
     a.add_argument('--issues', help='create, reopen and close issues for the findings in this repository, and link them')
     a.add_argument('--preview', help="don't change any issues, but write what would be done with them to this file")
     a.add_argument('--run', default='', help='URL of this run, for the texts of the issues')
+    a.add_argument('--reproductions', action='append', default=[], help='results of reproduce.py, only what it has reproduced gets an issue')
+    a.add_argument('--version', default='', help='versions of the provider, Keycloak and Terraform, for the texts of the issues')
+    a.add_argument('--keycloak', default='', help='version of Keycloak, for the examples in the issues')
+    a.add_argument('--findings', help='only write the findings to this file, with complete configurations for reproduce.py')
     a.add_argument('files', nargs='+')
     a = a.parse_args()
 
@@ -302,11 +348,13 @@ def main():
         return None
 
     found, known = {}, {}  # (kind, resource, field) -> issue
-    checked, errors, steps = set(), {}, 0
+    checked, errors, steps, configs = set(), {}, 0, {}
     for file in a.files:
         for line in open(file):
             s = json.loads(line)
-            if 'done' in s:
+            if 'hash' in s:
+                configs[s['hash']] = s['content']
+            if 'resource' not in s:
                 continue
             key = (s['resource'], s['field'])
             if s.get('error') and s.get('stage') != 'apply' or s.get('error') and s['action'] == 'set':
@@ -317,12 +365,13 @@ def main():
             for kind, other in issues(s, (fields.get(key) or {}).get('default')):
                 field = other or s['field']
                 reason = rule_for(kind, s['resource'], field, s['action'], s.get('origin'), s['base'])
-                i = (known if reason else found).setdefault((kind, s['resource'], field), {'actions': collections.OrderedDict(), 'bases': set(), 'example': None, 'reason': reason})
+                i = (known if reason else found).setdefault((kind, s['resource'], field), {'actions': collections.OrderedDict(), 'bases': set(), 'example': None, 'reason': reason, 'steps': []})
                 i['actions'][(s['action'], s['key'] if s['action'] == 'reference' else s['field'] if other else '')] = 1
                 i['bases'].add(s['base'])
                 e = {k: s.get(k) for k in ('before', 'config', 'late_plan', 'plan', 'after', 'error', 'lost', 'test', 'action', 'base', 'key', 'field', 'reread')}
                 if other:
                     e['other'] = next((o for o in s.get('others') or [] if o.startswith(other + ': ')), other + ': ')
+                i['steps'].append((clarity(e, kind), s))
                 if i['example'] is None or clarity(e, kind) < clarity(i['example'], kind):
                     i['example'] = e
     # a late value doesn't need its own entry if the same change also fails with a known value
@@ -330,6 +379,11 @@ def main():
         plain = {x for k in ('ignored', 'not-written', 'every-plan') for x, _ in found.get((k,) + key[1:], {'actions': {}})['actions']}
         if all(x.replace('-late', '') in plain for x, _ in found[key]['actions']):
             del found[key]
+
+    if a.findings:
+        json.dump({f'{kind} {resource}.{field}': {'resource': resource, 'candidates': candidates(i['steps'], configs, fields)}
+                   for (kind, resource, field), i in found.items() if kind not in MINOR}, open(a.findings, 'w'), indent=1, sort_keys=True)
+        return
 
     def tidy_issues(source):
         return {f'{kind} {resource}.{field}': {
@@ -394,10 +448,18 @@ def main():
         return None
     if a.issues and (a.preview or not problem):
         try:
-            about = f"{f'[Run of the field check]({a.run}). ' if a.run else ''}{a.about}".strip()
-            actions = github.plan(issues_, {k: i for k, i in results.items() if i['kind'] not in MINOR}, finished, lambda kind: KINDS[kind][0], issue_text, about)
+            examples = {k: v for f in a.reproductions for k, v in json.load(open(f)).items()}
+            shown = {k: v for k, v in examples.items() if 'reason' not in v}
+            main_ones = {k: i for k, i in results.items() if i['kind'] not in MINOR}
+
+            def rows(findings):
+                return '\n'.join(table(results[findings[0]]['kind'], [results[k] for k in findings], examples=False))
+            actions = github.plan(issues_, main_ones, shown, finished, texts.TITLES.get,
+                                  lambda findings: texts.body(findings, shown, rows, a.version, a.keycloak, a.run),
+                                  lambda findings: texts.again(findings, shown, a.version, a.run), a.version)
             if a.preview:
-                open(a.preview, 'w').write(github.preview(actions))
+                failed = {k: examples.get(k, {}).get('reason', 'It was not tried.') for k in main_ones if k not in shown}
+                open(a.preview, 'w').write(github.preview(actions, failed))
                 problem = ''  # issues can be turned off in the repository
             else:
                 github.apply(a.issues, issues_, actions)
@@ -409,9 +471,9 @@ def main():
     open(a.summary, 'w').write(summary(a, fields, results, known, missing, checked, steps, (new, gone) if old else None, links, problem, issues_))
 
 
-def table(kind, items, links=None):
+def table(kind, items, links=None, examples=True):
     """One row for each field, because the same field often has the same issue in several resources."""
-    out = ['| Field | Resource | When | Example |' + (' Issue |' if links else ''), '|---|---|---|---|' + ('---|' if links else '')]
+    out = ['| Field | Resource | When |' + (' Example |' if examples else '') + (' Issue |' if links else ''), '|---|---|---|' + '---|' * (bool(examples) + bool(links))]
     rows = collections.defaultdict(list)
     for i in items:
         rows[i['field']].append(i)
@@ -419,7 +481,7 @@ def table(kind, items, links=None):
         text = when({'kind': kind, 'actions': list(dict.fromkeys(a for i in items for a in i['actions'])), 'bases': sorted({b for i in items for b in i['bases']})})
         names = ', '.join(sorted(i['resource'][len('keycloak_'):] for i in items))
         best = min((i['example'] for i in items), key=lambda e: clarity(e, kind))
-        row = f"| {'several' if field == '*' else '`' + field + '`'} | {f'**{len(items)} resources:** ' if len(items) > 1 else ''}{names} | {text} | {example(best, kind)} |"
+        row = f"| {'several' if field == '*' else '`' + field + '`'} | {f'**{len(items)} resources:** ' if len(items) > 1 else ''}{names} | {text} |" + (f' {example(best, kind)} |' if examples else '')
         if links:
             row += f" {issue_links((f'{kind} {i["resource"]}.{field}' for i in items), links)} |"
         out.append(row)
@@ -429,12 +491,6 @@ def table(kind, items, links=None):
 def issue_links(keys, links):
     found = {links[k]['number']: links[k] for k in keys if k in links}
     return ', '.join(f"[#{n}]({i['url']}){'' if i['state'] == 'open' else ' (closed)'}" for n, i in sorted(found.items()))
-
-
-def issue_text(group):
-    items = list(group.values())
-    kind = items[0]['kind']
-    return '\n'.join([KINDS[kind][1], ''] + table(kind, items) + ['', 'Examples are written as `old value` → `configured value`.'])
 
 
 def summary(a, fields, results, known, missing, checked, steps, changes, links, problem, issues):

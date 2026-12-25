@@ -25,6 +25,7 @@ type fcTarget struct {
 	// configurations of all objects of this resource that the test has created together with this one
 	siblings []cty.Value
 	known    []*fcKnown // all objects that existed in the test before this one
+	world    string     // hash of these objects
 	created  []string   // URLs of objects that were created here, and not deleted yet
 }
 

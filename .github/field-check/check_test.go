@@ -35,6 +35,14 @@ type fcStep struct {
 	Next     string `json:"next,omitempty"`   // the next plan, if it changes the field again
 	Reread   string `json:"reread,omitempty"` // what the provider reads if its state has another value
 
+	// hashes of complete configurations, see fcWrite
+	World    string `json:"world,omitempty"`    // the objects that this one can refer to
+	Was      string `json:"was,omitempty"`      // the configuration of the object until now, if it existed
+	Now      string `json:"now,omitempty"`      // the new configuration
+	Takeover string `json:"takeover,omitempty"` // for imports: the configuration of the object that already exists
+	Ignored  bool   `json:"ignored,omitempty"`  // the field is in ignore_changes
+	Changed  string `json:"changed,omitempty"`  // for references: ID of the other object that changes
+
 	NoChange     bool     `json:"no_change,omitempty"` // the plan was empty
 	Refused      bool     `json:"refused,omitempty"`   // the plan fails, but it wouldn't for a new object
 	Replaced     bool     `json:"replaced,omitempty"`
@@ -93,6 +101,8 @@ type fcRun struct {
 	noise  map[string]bool // fields that differ from the plan without any change
 	driver string          // field that is changed to get an update, if the checked one is ignored
 	why    error
+
+	takeover string // hash of the configuration of the object that is imported
 }
 
 // fcProgress is shared by all tests of this run, so that every field is checked once.
@@ -624,7 +634,11 @@ func (r *fcRun) step(l fcLeaf, action string, v fcValue, config, late, planned c
 func (r *fcRun) try(l fcLeaf, action string, v fcValue, config, late, planned cty.Value) (out fcStep) {
 	action, key, _ := strings.Cut(action, ":")
 	out = fcStep{Resource: r.typ, Field: l.path, Flags: l.flags(), Test: r.test, Base: r.kind, Action: action, Key: key, Origin: v.origin,
-		Before: fcTextAt(r.cur.state, l.path), Config: fcTextAt(config, l.path)}
+		Before: fcTextAt(r.cur.state, l.path), Config: fcTextAt(config, l.path),
+		World: r.world, Now: fcWriteConfig(config, late), Takeover: r.takeover, Ignored: planned != cty.NilVal}
+	if !r.cur.state.IsNull() {
+		out.Was = fcWriteConfig(r.at, cty.NilVal)
+	}
 	defer func() {
 		if x := recover(); x != nil {
 			out.Stage, out.Error = "check", fmt.Sprint(x)
@@ -1089,6 +1103,7 @@ func (r *fcRun) create(l fcLeaf, now fcValue, c1 cty.Value) {
 	for _, x := range variants {
 		if c, ok := r.with(l.path, x.value.v); ok && !x.late && r.goTo(c1) {
 			i := r.importing(c)
+			i.takeover = fcWriteConfig(c1, cty.NilVal)
 			i.step(l, "import"+x.name, x.value, i.base, cty.NilVal, cty.NilVal)
 		}
 	}
@@ -1335,7 +1350,8 @@ func (r *fcRun) createWithAll(leaves []fcLeaf) bool {
 		}
 		// the same object, seen from the other fields
 		s := fcStep{Resource: r.typ, Field: l.path, Flags: l.flags(), Test: r.test, Base: r.kind, Action: "create", Origin: "object",
-			Before: "none", Config: fcTextAt(r.base, l.path), Plan: fcTextAt(r.base, l.path), After: fcTextAt(r.cur.state, l.path)}
+			Before: "none", Config: fcTextAt(r.base, l.path), Plan: fcTextAt(r.base, l.path), After: fcTextAt(r.cur.state, l.path),
+			World: r.world, Now: fcWriteConfig(r.base, cty.NilVal)}
 		if p, err := r.plan(r.cur, r.base); err == nil {
 			if n := fcTextAt(p.state, l.path); n != s.After {
 				s.Next = n
@@ -1347,7 +1363,8 @@ func (r *fcRun) createWithAll(leaves []fcLeaf) bool {
 }
 
 func (r *fcRun) importWithFewSettings() {
-	out := fcStep{Resource: r.typ, Field: "*", Test: r.test, Base: "all", Action: "import-update", Before: "none"}
+	out := fcStep{Resource: r.typ, Field: "*", Test: r.test, Base: "all", Action: "import-update", Before: "none", Key: r.driver,
+		World: r.world, Takeover: fcWriteConfig(r.base, cty.NilVal)}
 	var driver fcLeaf
 	for _, l := range fcLeaves(r.res, r.ty) {
 		if l.path == r.driver {
@@ -1377,7 +1394,9 @@ func (r *fcRun) importWithFewSettings() {
 		fail("setup", errors.New("no other value for "+r.driver))
 		return
 	}
+	out.Was = fcWriteConfig(i.base, cty.NilVal)
 	m["import"], m[r.driver] = cty.True, v
+	out.Now = fcWriteConfig(cty.ObjectVal(m), cty.NilVal)
 	if o, err = i.change(i.cur, cty.ObjectVal(m)); err != nil {
 		fail("apply", err)
 		return

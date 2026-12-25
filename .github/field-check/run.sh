@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # run.sh keycloak   start Keycloak with everything that the acceptance tests need (PERMISSIONS=v1 or v2)
 # run.sh record     run the tests of a shard, and write the configurations of all objects to work/corpus
+# run.sh reproduce  make an example for each finding of a shard, and run it with real Terraform: work/reproductions-<shard>.json
 # run.sh check      check the fields of a shard with the configurations from corpus/corpus-*, and write work/steps.jsonl
 #
 # The tests are expected in provider-source, as the build job of field-check.yml makes them.
@@ -14,10 +15,10 @@ export KEYCLOAK_CLIENT_ID=terraform KEYCLOAK_CLIENT_SECRET=884e0f95-0f42-4a63-9b
 export KEYCLOAK_REALM=master KEYCLOAK_URL=http://localhost:8080 KEYCLOAK_TEST_PASSWORD_GRANT=true
 export TF_ACC=1 CHECKPOINT_DISABLE=1
 
-# select_tests <arguments of select.py>: sets TESTS, ONLY and PLAN
+# select_tests <arguments of shards.py>: sets TESTS, ONLY and PLAN
 select_tests() {
   ONLY='' TESTS='' PLAN=''
-  eval "$(python3 "$check/select.py" "$@")"
+  eval "$(python3 "$check/shards.py" "$@")"
 }
 
 run_tests() {
@@ -93,5 +94,29 @@ check)
   # fields that are left, because their test failed, can be checked with the objects of any other test
   run_tests check-rest
   wc -l < "$work/steps.jsonl" | sed 's/$/ changes/'
+  ;;
+reproduce)
+  # a normal Keycloak, one with all preview features, and one with the old permissions
+  docker network create keycloak
+  docker run -d --name postgres --network keycloak -e POSTGRES_USER=keycloak -e POSTGRES_PASSWORD=password postgres:16 -c fsync=off -c max_connections=400
+  timeout 60 bash -c 'until docker exec postgres pg_isready -h localhost -U keycloak; do sleep 1; done'
+  start() { # name, port, features
+    docker exec postgres createdb -h localhost -U keycloak "$1"
+    docker run -d --name "$1" --network keycloak -p "$2:8080" -e KC_DB=postgres -e "KC_DB_URL=jdbc:postgresql://postgres/$1" \
+      -e KC_DB_USERNAME=keycloak -e KC_DB_PASSWORD=password -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+      -e JAVA_OPTS_KC_HEAP="-Xms64m -Xmx1200m" "quay.io/keycloak/keycloak:$KEYCLOAK_VERSION" start-dev ${3:+"--features=$3"}
+  }
+  start plain 8081 ''
+  start preview 8082 preview
+  start v1 8083 preview,admin-fine-grained-authz:v1
+  for port in 8081 8082 8083; do
+    timeout 300 bash -c "until curl -sf -o /dev/null -d username=admin -d password=admin -d client_id=admin-cli -d grant_type=password \
+      http://localhost:$port/realms/master/protocol/openid-connect/token; do sleep 2; done"
+  done
+  chmod +x "$source/bin/terraform-provider-keycloak"
+  cat steps/*/fields.jsonl | sort -u > "$work/fields.jsonl"
+  python3 "$check/report.py" --fields "$work/fields.jsonl" --accepted "$check/accepted.json" --findings "$work/findings.json" steps/*/steps.jsonl
+  python3 "$check/reproduce.py" --findings "$work/findings.json" --out "$work/reproductions-$SHARD.json" --provider "$source/bin" --shard "$SHARD/$SHARDS" \
+    --servers plain=http://localhost:8081,preview=http://localhost:8082,v1=http://localhost:8083
   ;;
 esac
