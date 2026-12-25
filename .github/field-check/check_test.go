@@ -916,10 +916,7 @@ func (r *fcRun) field(l fcLeaf) bool {
 		if !r.goTo(c1) {
 			break
 		}
-		ok = r.step(l, ch.action, ch.value, c, late, cty.NilVal)
-		if ok && ch.action == "clear" && fcEmpty(fcFirst(r.cur.state, l.path)) {
-			r.step(l, "set-again", now, c1, cty.NilVal, cty.NilVal)
-		}
+		r.step(l, ch.action, ch.value, c, late, cty.NilVal)
 		if ch.action == "remove" {
 			if late, ok := r.with(l.path, cty.UnknownVal(l.ty)); ok {
 				r.step(l, "set-late", now, c1, late, cty.NilVal)
@@ -1054,7 +1051,9 @@ func (r *fcRun) create(l fcLeaf, now fcValue, c1 cty.Value) {
 			}
 			r.cur = r.none()
 		}
-		r.step(l, "create"+x.name, x.value, c, late, cty.NilVal)
+		if ok := r.step(l, "create"+x.name, x.value, c, late, cty.NilVal); ok && (x.name == "-unset" || l.block && x.name == "-empty") {
+			r.step(l, "add", now, c1, cty.NilVal, cty.NilVal)
+		}
 	}
 	if imp, ok := r.res.Schema["import"]; !ok || imp.Type != schema.TypeBool {
 		return

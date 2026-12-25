@@ -35,11 +35,18 @@ def check(corpus, fields, shard, count, other=''):
     for file in glob.glob(os.path.join(corpus, '*.jsonl')):
         resource = os.path.basename(file)[:-len('.jsonl')]
         sets = collections.defaultdict(set)
+        objects = collections.defaultdict(list)
         for line in open(file):
             e = json.loads(line)
             if e['created']:
-                sets[e['test']] |= set(e['set'] or [])
+                objects[(e['test'], e['run'])].append(set(e['set'] or []))
                 refers[resource][e['test']] |= set(e['refers'] or [])
+        # the check uses the object that is created last, which can be any of them, so all of them should have the field
+        for (test, _), some in objects.items():
+            sets[test] |= set.intersection(*some)
+        everywhere = set().union(*sets.values())
+        for (test, _), some in objects.items():
+            sets[test] |= set().union(*some) - everywhere
         for line in open(file):
             e = json.loads(line)
             if e['test'] in sets:
@@ -75,7 +82,9 @@ def check(corpus, fields, shard, count, other=''):
         plan[resource] = {f: next((t for t in picked if prefix + f in tests[resource][t]), None) for prefix in ('', 'change ') for f in leaves[resource]
                           if any(prefix + f in tests[resource][t] for t in picked)}
         for f in leaves[resource]:
-            plan[resource].setdefault(f, picked[0])
+            # no test has the field, but the block that it belongs to should exist
+            block = f.rpartition('.')[0]
+            plan[resource].setdefault(f, next((t for t in picked if block and block in tests[resource][t]), picked[0]))
         # the check can add other settings by itself, but no references to objects that don't exist
         most = max(sorted(tests[resource]), key=lambda t: (len(refers[resource][t]), sum(not x.startswith('change ') for x in tests[resource][t]), t in picked))
         chosen.add(most)

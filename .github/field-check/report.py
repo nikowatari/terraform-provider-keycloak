@@ -2,7 +2,7 @@
 """Turn the results of the field check into a list of issues and a summary.
 
 report.py --fields fields.jsonl --accepted accepted.json --results results.json --summary summary.md
-          [--previous results.json] [--title text] [--about markdown] [--issues owner/repository] <out.jsonl>...
+          [--previous results.json] [--title text] [--about markdown] [--issues owner/repository] [--preview issues.md] [--run url] <out.jsonl>...
 """
 import argparse
 import collections
@@ -49,7 +49,7 @@ ACTIONS = {
     'clear': 'changing it to an empty value', 'clear-late': 'a value that is known only after the apply, and is empty',
     'remove': 'removing the field', 'set-late': 'setting it for the first time, to a value that is known only after the apply',
     'remove-one': 'removing one element', 'change-late-element': 'one element that is known only after the apply',
-    'set-again': 'setting it again after it was empty', 'update': 'any other change while it is set',
+    'add': 'adding it to an existing object', 'update': 'any other change while it is set',
     'key-change': 'changing the value of a key', 'key-change-late': 'a new value of a key that is known only after the apply',
     'key-clear': 'changing the value of a key to an empty text', 'key-remove': 'removing a key',
     'key-clear-late': 'a value of a key that is known only after the apply, and is empty', 'key-add-empty': 'adding a key with an empty value',
@@ -114,7 +114,9 @@ def issues(s, default):
         if s['status'] == 400 and fixed and not s.get('replaced') and not action.startswith(('create', 'import')):
             return [('fixed-value', None)]
         # a made-up value, or the ID of an object that is gone, can't work
-        if s['origin'] not in ('object', 'sibling', 'allowed', 'empty') or action in ('set', 'key-add-empty') and s['origin'] != 'allowed':
+        # but an internal server error is always wrong, if the value has no ID or name that only exists in another test
+        internal = s['status'] == 500 and s['origin'] == 'other test' and not re.search(r'[0-9a-f]{8}-[0-9a-f]{4}-|tf.acc|"[\w-]{22}"', config)
+        if not internal and (s['origin'] not in ('object', 'sibling', 'allowed', 'empty') or action in ('set', 'key-add-empty') and s['origin'] != 'allowed'):
             return []
         # an empty text is no valid value for many fields, but a list, a block or a field that isn't set should work
         if s['origin'] == 'empty' and action not in ('remove', 'create-unset', 'key-remove') and (s['status'] != 500 or config == '""'):
@@ -176,7 +178,7 @@ def issues(s, default):
     for o in [] if imported else s.get('others') or []:
         name, change = o.split(': ', 1)
         planned, real = change.split(' -> ', 1)
-        if not same(planned, real) and (not is_empty(planned) or action.startswith(('set', 'change', 'clear', 'remove'))):
+        if not same(planned, real) and (not is_empty(planned) or action.startswith(('set', 'add', 'change', 'clear', 'remove'))):
             out.append(('other-changed', name))
     if s.get('reread') and (is_empty(after) and not is_empty(s['reread']) if block else not same(s['reread'], after) and action in ('set', 'create')):
         out.append(('not-read', None))
@@ -276,7 +278,9 @@ def main():
     a.add_argument('--previous')
     a.add_argument('--title', default='Field check')
     a.add_argument('--about', default='')
-    a.add_argument('--issues', help='create an issue in this repository for each finding that has none, and link them')
+    a.add_argument('--issues', help='create, reopen and close issues for the findings in this repository, and link them')
+    a.add_argument('--preview', help="don't change any issues, but write what would be done with them to this file")
+    a.add_argument('--run', default='', help='URL of this run, for the texts of the issues')
     a.add_argument('files', nargs='+')
     a = a.parse_args()
 
@@ -341,6 +345,18 @@ def main():
             old = json.load(open(a.previous))
         except (OSError, ValueError):
             pass
+    issues_, problem = [], ''
+    if a.issues:
+        import issues as github
+        try:
+            issues_ = github.existing(a.issues)
+        except RuntimeError as e:
+            problem = str(e)
+    tracked = {k for i in issues_ if i['state'] == 'open' for k in i['findings']}
+
+    def looked_at(resource, field):
+        # computed fields aren't checked on their own, and a field or resource that is gone can't be checked any more
+        return (resource, field) in checked or (resource, field) not in fields and (resource in {r for r, _ in checked} or resource not in {r for r, _ in fields})
     # which test meets which object isn't always the same, so an issue is only new if none of the last runs had it, and only
     # gone if it is missing three times in a row, although the field was checked
     missed, new, gone = {}, [], []
@@ -348,15 +364,16 @@ def main():
         missed[k] = 0
     missed.update(old.get('missed', {}))
     was_missed = dict(missed)
+    for k in tracked:
+        missed.setdefault(k, 0)
     for k in list(missed):
-        kind, name = k.split(' ', 1)
-        if k in results:
+        if k in results or k in known:
             continue
-        if tuple(name.split('.', 1)) in checked or name.endswith('.*'):
+        if looked_at(*k.split(' ', 1)[1].split('.', 1)):
             missed[k] += 1
             if missed[k] == GONE:
                 gone.append(k)
-            if missed[k] > KEEP:
+            if missed[k] > KEEP and k not in tracked:
                 del missed[k]
     if old:
         new = [k for k in results if k not in was_missed and k not in old.get('accepted', {})]
@@ -367,15 +384,29 @@ def main():
     for x in accepted:
         if 'used' not in x:
             print(f"accepted.json: this rule doesn't match anything any more: {x['fields']} ({', '.join(x['kinds'])})")
-    links, problem = {}, ''
-    if a.issues:
-        import issues as github
+
+    def finished(k):
+        """Why a finding doesn't need an issue any more."""
+        if k in known:
+            return None if known[k]['reason'].startswith(f'[{KNOWN.capitalize()}]') else f"This is expected behavior: {known[k]['reason']}"
+        if missed.get(k, 0) >= GONE:
+            return f'The field check looked at this again in the last {missed[k]} runs, and did not find it any more. It is probably fixed. If it is found again, the issue is opened again.'
+        return None
+    if a.issues and (a.preview or not problem):
         try:
-            links = github.link(a.issues, {k: i for k, i in results.items() if i['kind'] not in MINOR}, lambda kind: KINDS[kind][0], lambda group: issue_text(a, group))
+            about = f"{f'[Run of the field check]({a.run}). ' if a.run else ''}{a.about}".strip()
+            actions = github.plan(issues_, {k: i for k, i in results.items() if i['kind'] not in MINOR}, finished, lambda kind: KINDS[kind][0], issue_text, about)
+            if a.preview:
+                open(a.preview, 'w').write(github.preview(actions))
+                problem = ''  # issues can be turned off in the repository
+            else:
+                github.apply(a.issues, issues_, actions)
         except RuntimeError as e:
             problem = str(e)
-            print(f'::warning::No issues were created: {problem}')
-    open(a.summary, 'w').write(summary(a, fields, results, known, missing, checked, steps, (new, gone) if old else None, links, problem))
+    if problem:
+        print(f'::warning::The issues are not up to date: {problem}')
+    links = github.by_finding(issues_) if a.issues else {}
+    open(a.summary, 'w').write(summary(a, fields, results, known, missing, checked, steps, (new, gone) if old else None, links, problem, issues_))
 
 
 def table(kind, items, links=None):
@@ -400,13 +431,13 @@ def issue_links(keys, links):
     return ', '.join(f"[#{n}]({i['url']}){'' if i['state'] == 'open' else ' (closed)'}" for n, i in sorted(found.items()))
 
 
-def issue_text(a, group):
+def issue_text(group):
     items = list(group.values())
     kind = items[0]['kind']
-    return '\n'.join([KINDS[kind][1], ''] + table(kind, items) + ['', 'Examples are written as `old value` → `configured value`.', '', f'Found by the field check. {a.about}'.strip()])
+    return '\n'.join([KINDS[kind][1], ''] + table(kind, items) + ['', 'Examples are written as `old value` → `configured value`.'])
 
 
-def summary(a, fields, results, known, missing, checked, steps, changes, links, problem):
+def summary(a, fields, results, known, missing, checked, steps, changes, links, problem, issues):
     main_ones = {k: i for k, i in results.items() if i['kind'] not in MINOR}
     where = {(i['resource'], i['field']) for i in main_ones.values()}
     n_fields = sum('W' not in f['flags'] for f in fields.values())
@@ -416,10 +447,11 @@ def summary(a, fields, results, known, missing, checked, steps, changes, links, 
     out += [f"**{count(len(where), 'field')} of {count(len({r for r, _ in where}), 'resource')} {'has' if len(where) == 1 else 'have'} issues.** "
             f'{len([k for k in checked if k in fields and 'W' not in fields[k]['flags']]):,} of {n_fields:,} fields were checked with {steps:,} changes on a real Keycloak.', '']
     if problem:
-        out += [f'No issues were created: {problem}', '']
-    created = {i['number']: i for i in links.values() if i.get('new')}
-    if created:
-        out += [f'**{count(len(created), "new issue")}:** ' + ', '.join(f"[#{n}]({i['url']})" for n, i in sorted(created.items())), '']
+        out += [f'The issues are not up to date: {problem}', '']
+    for state in ('new', 'reopened', 'closed'):
+        changed = sorted((i for i in issues if i.get('change') == state), key=lambda i: i['number'])
+        if changed:
+            out += [f'**{count(len(changed), f"{state} issue")}:** ' + ', '.join(f"[#{i['number']}]({i['url']})" for i in changed), '']
     if changes:
         if any(changes):
             out += ['## Since the last run', '']

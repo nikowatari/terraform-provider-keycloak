@@ -26,7 +26,7 @@ permissions:
   actions: read # to download the results of the last run
 
 env:
-  # true: create an issue in this repository for every finding that doesn't have one yet, and link them in the summary
+  # true: keep an issue in this repository for every finding. They are created, reopened and closed, and linked in the summary
   CREATE_ISSUES: false
   REPOSITORY: ${{ inputs.repository || 'keycloak/terraform-provider-keycloak' }}
   REF: ${{ inputs.ref || 'main' }}
@@ -203,12 +203,15 @@ jobs:
           cat steps/*/fields.jsonl | sort -u > fields.jsonl
           python3 .github/field-check/report.py --fields fields.jsonl --accepted .github/field-check/accepted.json \
             --previous previous/results.json --results results.json --summary field-check.md \
-            --title "Field check of the Keycloak provider" --about "$about" ${ISSUES:+--issues "$ISSUES"} steps/*/steps.jsonl
+            --title "Field check of the Keycloak provider" --about "$about" \
+            ${ISSUES:+--issues "$ISSUES" --run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"} ${PREVIEW:+--preview issues.md} steps/*/steps.jsonl
           cat field-check.md >> "$GITHUB_STEP_SUMMARY"
+          ! test -f issues.md || cat issues.md >> "$GITHUB_STEP_SUMMARY"
         env:
           COMMIT: ${{ needs.build.outputs.commit }}
           GH_TOKEN: ${{ github.token }}
-          ISSUES: ${{ env.CREATE_ISSUES == 'true' && env.REPOSITORY == 'keycloak/terraform-provider-keycloak' && env.REF == 'main' && github.repository || '' }}
+          PREVIEW: ${{ env.CREATE_ISSUES != 'true' && 'yes' || '' }}
+          ISSUES: ${{ env.REPOSITORY == 'keycloak/terraform-provider-keycloak' && env.REF == 'main' && github.repository || '' }}
       - name: Upload
         uses: actions/upload-artifact@v7
         with:
@@ -217,3 +220,4 @@ jobs:
           path: |
             results.json
             field-check.md
+            issues.md

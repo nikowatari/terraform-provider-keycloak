@@ -46,7 +46,7 @@ The summary starts with what is new or gone. An issue is new if none of the last
 | `references_test.go` | The changes of objects that others refer to |
 | `values_test.go` | Helpers for values and schemas |
 | `acceptance/` | Acceptance tests that the provider doesn't have yet, see below |
-| `issues.py` | Creates an issue for findings that don't have one yet, see below |
+| `issues.py` | Creates, reopens and closes issues for the findings, see below |
 | `select.py` | Distributes the work over the shards |
 | `report.py` | Decides what is an issue, and writes the summary |
 | `accepted.json` | Findings that were looked at and are no issue, with the reason |
@@ -60,10 +60,12 @@ The check can only change objects that an acceptance test creates. If no test co
 
 ## Issues
 
-Set `CREATE_ISSUES` to `true` at the top of [the workflow](../workflows/field-check.yml), and allow issues in the settings of the repository. Then the nightly run creates an issue for every finding that has none, and the summary links them.
+Set `CREATE_ISSUES` to `true` at the top of [the workflow](../workflows/field-check.yml), and allow issues in the settings of the repository. Then the nightly run creates an issue for every finding that has none, and the summary links them. As long as it is `false`, nothing is created, and the summary ends with a preview: all issues and comments exactly as they would be made.
 
+- If a finding is found again after its issue was closed, the issue is reopened, with a comment that says what was found.
+- If none of the findings of an issue was found in three runs in a row, although their fields were checked, the issue is closed, with a comment. The same happens if `accepted.json` says that it is expected behavior.
 - Findings of the same kind that share a field or a resource go into the same issue, because they usually have the same cause.
-- Each issue contains a hidden list of its findings. A finding that is in the list of any issue with the label `field-check`, open or closed, doesn't get another one. So the title and the text can be changed, but not the hidden list.
+- Each issue contains a hidden list of its findings. A finding that is in the list of any issue with the label `field-check`, open or closed, doesn't get a new one. So the title and the text can be changed, but not the hidden list.
 - The less important kinds of findings don't get issues, and neither do runs for another branch or repository.
 
 ## If a finding is no issue
